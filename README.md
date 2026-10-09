@@ -1,96 +1,88 @@
 # FastECS
 
-A learning project for modern C++ and performance engineering. The current
-milestone is Day 1: a C++20 core library, a small executable, and CTest tests.
-Basic entity creation, liveness checks, and destruction are implemented and
-tested. IDs are not recycled in this Day 1 implementation; generational handles
-are planned for Day 2.
+FastECS is a C++20 project for exploring Entity Component System design and
+performance-oriented programming. Its current implementation provides a
+single-threaded entity manager with generational handles, slot recycling, and
+automated lifecycle tests.
 
-The documentation lives in `FastECS_docs_revised/`. Follow `START_HERE.md`'s reading
-order; `ARCHITECTURE.md` defines API semantics, the detailed 20-day plan defines
-implementation order, and `AGENT.md` describes the mentoring approach.
+## Entity Handles
 
-## Toolchain
+An entity identifies a slot through two 32-bit values:
 
-Observed on 2026-10-03 on ARM64 macOS:
+```cpp
+struct Entity {
+    std::uint32_t index;
+    std::uint32_t generation;
+    bool operator==(const Entity&) const = default;
+};
+```
 
-| Tool | Installed version |
+The index locates the slot. The generation identifies its current lifetime.
+Equality compares both fields, so `{0, 1}` and `{0, 2}` are different entities
+even though they use the same slot.
+
+## How It Works
+
+The manager owns a vector of slot records and a free list of reusable indices.
+Each slot records its current generation and whether it is alive.
+
+- **Creation:** Reuses an index from the free list when available. Otherwise,
+  appends a new slot with generation 1. The returned handle contains the slot's
+  index and current generation.
+- **Validation:** A handle is alive only if its index is in bounds, its slot is
+  alive, and its generation matches the slot's generation.
+- **Destruction:** Validates the handle, marks the slot dead, advances its
+  generation, and records the index for reuse. Unknown, dead, or stale handles
+  are harmless no-ops.
+- **Exhaustion:** A slot at maximum generation is permanently retired rather
+  than allowing its generation to wrap. Fresh creation beyond the 32-bit index
+  limit throws `std::overflow_error`; available slots can still be recycled.
+
+If recording a free index fails during destruction, the manager restores the
+slot's original generation and alive state, then propagates the exception.
+The original handle remains valid so the caller can retry destruction.
+
+| API | Result |
 | --- | --- |
-| Apple Clang | 21.0.0 (clang-2100.3.34.2) |
-| CMake | 4.3.2 |
-| Ninja | 1.13.2 |
-| Git | 2.54.0 (Apple Git-157) |
+| `Entity create()` | Returns a handle to a live entity. |
+| `bool is_alive(Entity) const` | Returns false for unknown, dead, or stale handles. |
+| `void destroy(Entity)` | Invalidates a live handle and makes its slot reusable, or retires it at generation exhaustion. |
 
-The project requires CMake 3.20 or newer and a C++20-capable compiler. These are
-the observed local tool versions, not exact version requirements for other
-machines. There are no third-party C++ dependencies in this setup.
+## Example
 
-Ninja was installed with Homebrew:
+```cpp
+#include <ecs/entity_manager.hpp>
+#include <cassert>
 
-```sh
-brew install ninja
+int main() {
+    ecs::EntityManager manager;
+
+    const auto original = manager.create();
+    assert(manager.is_alive(original));
+
+    manager.destroy(original);
+    assert(!manager.is_alive(original));
+
+    const auto replacement = manager.create();
+    assert(replacement.index == original.index);
+    assert(replacement != original);
+    assert(manager.is_alive(replacement));
+
+    // The stale handle cannot destroy the replacement entity.
+    manager.destroy(original);
+    assert(manager.is_alive(replacement));
+}
 ```
 
-## How the build works
+## Build and Test
 
-```text
-CMakeLists.txt --CMake configures--> build/debug/build.ninja
-                                      |
-                                Ninja runs Clang
-                                      |
-                libecs.a + hello_ecs + two test programs
-                                              |
-                                         CTest runs tests
-```
+Requires a C++20 compiler and CMake 3.20 or newer. These commands use Ninja.
+There are no third-party C++ dependencies.
 
-- **Clang** compiles C++ source files into object files and links executables.
-- **CMake** reads our build description, finds the compiler, and generates the
-  instructions for the selected build tool. It does not compile C++ itself.
-- **Ninja** executes those instructions. It tracks dependencies so changing one
-  source file usually rebuilds only that file and affected targets.
-- **CTest** runs registered tests. A test exits with 0 to pass, or a nonzero
-  status to fail. CTest ships with CMake.
+Verified toolchain: Apple Clang 21.0.0, CMake 4.3.2, Ninja 1.13.2, and Git 2.54.0
+on ARM64 macOS.
 
-A **target** is something CMake can build. This project has four:
-
-| Target | Kind | Sources | Purpose |
-| --- | --- | --- | --- |
-| `ecs` | Static library | `src/hello.cpp`, `src/entity_manager.cpp` | Reusable core code, archived as `libecs.a` |
-| `hello_ecs` | Executable | `examples/hello_ecs.cpp` | Calls the library and prints `hello ECS` |
-| `ecs_tests` | Executable | `tests/hello_test.cpp` | Checks the library result |
-| `ecs_entity_tests` | Executable | `tests/entity_manager_test.cpp` | Checks creation, liveness, destruction, and Day 1 non-reuse |
-
-All three executables link against `ecs`; the library itself has no `main()`.
-
-## Understanding CMakeLists.txt
-
-- `cmake_minimum_required` sets the oldest supported CMake version.
-- `project(... LANGUAGES CXX)` names the project and enables C++ compiler checks.
-  `CXX` is CMake's name for C++.
-- `CMAKE_CXX_EXTENSIONS OFF` selects standard language mode instead of GNU
-  language extensions.
-- `add_library(ecs STATIC ...)` compiles core code into a static archive. The
-  linker pulls needed code from this archive into each executable.
-- `target_include_directories(ecs PUBLIC .../include)` makes headers available
-  to both the library and targets that link it. Thus `<ecs/hello.hpp>` resolves
-  to `include/ecs/hello.hpp`; no machine-specific path goes in C++ source.
-- `target_compile_features(ecs PUBLIC cxx_std_20)` requires at least C++20 for
-  the library and its clients. With this compiler, the build uses `-std=c++20`.
-- `add_executable` creates a program with its own `main()`.
-- `target_link_libraries(... PRIVATE ecs)` links that executable to the core and
-  inherits the core's public include directory and language requirement.
-- `include(CTest)` enables testing by default through `BUILD_TESTING`.
-  `add_test` registers `ecs_tests` under the test name `ecs_smoke`.
-- `target_compile_options(... PRIVATE ...)` enables `-Wall -Wextra -Wpedantic`
-  on our Clang/GCC targets. Warnings help detect suspicious code.
-
-`PUBLIC` means a requirement applies to the target itself and is passed to its
-clients. `PRIVATE` means it belongs to this target and is not exported as a
-requirement for downstream clients.
-
-## Build and run
-
-Run these commands from the repository root:
+From the repository root:
 
 ```sh
 cmake -S . -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -99,32 +91,10 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-The first command **configures** the project: `-S .` selects the source directory,
-`-B build/debug` selects the generated build directory, `-G Ninja` chooses the
-build tool, and `Debug` requests a configuration suitable for debugging.
+The example prints `hello ECS`. CTest runs the smoke, entity lifecycle, and
+allocation rollback tests.
 
-The second command **builds** it. CMake invokes Ninja, which invokes the compiler
-and linker. After editing C++ files, repeat the build and test commands. Ninja
-also arranges for CMake to rerun when `CMakeLists.txt` changes.
-
-The third command runs the example. Expect `hello ECS`. The fourth runs both tests;
-see the current verification status below. `--output-on-failure` shows the test program's output
-when it fails. A passing smoke test verifies the library can be called by a
-separate executable; entity lifecycle behavior needs additional tests later.
-
-To see compiler commands or build one target:
-
-```sh
-cmake --build build/debug --verbose
-cmake --build build/debug --target ecs_tests
-```
-
-`ninja -C build/debug` is a direct alternative to `cmake --build build/debug`.
-Use the CMake form in normal instructions because it works with other generators
-too. The generator is fixed for an existing build directory; use a fresh build
-directory if you change it.
-
-## Separate Release and sanitizer builds
+For an optimized build:
 
 ```sh
 cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -132,12 +102,7 @@ cmake --build build/release
 ctest --test-dir build/release --output-on-failure
 ```
 
-Release enables optimizations and normally disables `assert`. The smoke test uses
-an explicit failure check so it remains effective in both configurations.
-Performance measurements belong in Release once there is a workload to measure.
-
-For this Clang/GCC setup, configure a separate build with AddressSanitizer and
-UndefinedBehaviorSanitizer:
+For AddressSanitizer and UndefinedBehaviorSanitizer with Clang or GCC:
 
 ```sh
 cmake -S . -B build/sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug \
@@ -147,23 +112,29 @@ cmake --build build/sanitize
 ctest --test-dir build/sanitize --output-on-failure
 ```
 
-Sanitizers instrument the program to detect memory errors and undefined behavior
-in executed code. Keep this build separate from performance measurements.
+## Test Coverage
 
-Generated files stay under `build/`, which Git ignores. Keep source files outside
-that directory.
+- Fresh entity creation and full-handle equality.
+- Alive, dead, unknown, stale, and fabricated-generation handles.
+- Slot reuse with an advanced generation.
+- Repeated destruction without duplicate free-list entries.
+- Generation exhaustion and permanent retirement.
+- Index exhaustion, unchanged state after failure, and reuse at the limit.
+- Forced allocation failure, rollback, and a successful destruction retry.
 
-## Current verification
+Generation boundary tests use the actual 32-bit maximum. Index boundary tests
+use a private test helper to lower the limit without allocating billions of slots.
+Allocation failure injection is isolated in its own test executable.
 
-On 2026-10-03, Debug and Release builds succeeded without compiler warnings and
-each passed the one registered smoke test. The Debug example printed `hello ECS`.
-The separate AddressSanitizer/UndefinedBehaviorSanitizer build also passed that
-test with no sanitizer diagnostics. Those checks verified only the initial build
-setup.
+All three CTest suites have passed in Debug, Release, and the sanitizer build,
+with no compiler warnings or sanitizer diagnostics in the verified runs.
 
-On 2026-10-04, the reviewed Day 1 implementation passed 2/2 CTest tests in Debug,
-Release, and the separate AddressSanitizer/UndefinedBehaviorSanitizer build,
-without compiler warnings or sanitizer diagnostics. `entity_lifecycle` covers
-distinct creation IDs, liveness, unknown IDs, destruction, repeated/invalid
-destruction, unaffected entities, and creation afterward without ID reuse.
-The ID exhaustion guard was reviewed but not exercised at runtime.
+## Repository Layout
+
+```text
+include/ecs/     Public entity and manager headers
+src/            Core library implementation
+examples/       Small client executable
+tests/          Lifecycle and allocation-failure tests
+CMakeLists.txt  Library, executable, and CTest target definitions
+```

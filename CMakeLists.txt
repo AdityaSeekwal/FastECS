@@ -25,11 +25,16 @@ if(BUILD_TESTING)
     add_executable(ecs_entity_tests tests/entity_manager_test.cpp)
     target_link_libraries(ecs_entity_tests PRIVATE ecs)
     add_test(NAME entity_lifecycle COMMAND ecs_entity_tests)
+
+    # Keep allocation failure injection isolated from the other test programs.
+    add_executable(ecs_allocation_tests tests/entity_allocation_test.cpp)
+    target_link_libraries(ecs_allocation_tests PRIVATE ecs)
+    add_test(NAME entity_allocation_rollback COMMAND ecs_allocation_tests)
 endif()
 
 # Apply warnings to our own targets, without imposing them on future clients.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    foreach(target IN ITEMS ecs hello_ecs ecs_tests ecs_entity_tests)
+    foreach(target IN ITEMS ecs hello_ecs ecs_tests ecs_entity_tests ecs_allocation_tests)
         if(TARGET ${target})
             target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
         endif()
