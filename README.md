@@ -2,8 +2,8 @@
 
 FastECS is a C++20 project for exploring Entity Component System design and
 performance-oriented programming. Its current implementation provides a
-single-threaded entity manager with generational handles, slot recycling, and
-automated lifecycle tests.
+single-threaded entity manager with generational handles, slot recycling,
+map-backed Position storage, and automated tests.
 
 ## Entity Handles
 
@@ -48,6 +48,28 @@ The original handle remains valid so the caller can retry destruction.
 | `bool is_alive(Entity) const` | Returns false for unknown, dead, or stale handles. |
 | `void destroy(Entity)` | Invalidates a live handle and makes its slot reusable, or retires it at generation exhaustion. |
 
+## Component Storage
+
+Position and Velocity are data structs containing float x and y fields, both
+initialized to zero by default. ComponentStorage currently stores Position
+values in a `std::unordered_map<Entity, Position, EntityHash>`.
+
+The map owns each Position and identifies it by the full entity handle.
+EntityHash combines the generation and index into a 64-bit integer before
+hashing it; key equality checks both fields even when hashes collide.
+
+| API | Result |
+| --- | --- |
+| `void add(Entity, Position)` | Stores a value; duplicates throw `std::logic_error` without replacing it. |
+| `Position& get(Entity)` | Returns a reference to the stored value; missing components throw `std::out_of_range`. |
+| `bool has(Entity) const` | Reports whether the exact handle has a component. |
+| `void remove(Entity)` | Erases the matching component; absence is a no-op. |
+
+This storage checks membership independently of entity liveness. Destroying
+an entity in EntityManager does not automatically remove its stored
+Position; callers currently coordinate these operations. A reference returned
+by get must not be used after its component is removed or the storage is destroyed.
+
 ## Example
 
 ```cpp
@@ -91,8 +113,8 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-The example prints `hello ECS`. CTest runs the smoke, entity lifecycle, and
-allocation rollback tests.
+The example prints `hello ECS`. CTest runs the smoke, entity lifecycle, component
+storage, and allocation rollback tests.
 
 For an optimized build:
 
@@ -121,20 +143,24 @@ ctest --test-dir build/sanitize --output-on-failure
 - Generation exhaustion and permanent retirement.
 - Index exhaustion, unchanged state after failure, and reuse at the limit.
 - Forced allocation failure, rollback, and a successful destruction retry.
+- Position insertion, owned copies, updates through references, duplicate
+  rejection, missing lookup, removal, repeated removal, and reinsertion.
+- Component keys with equal handles, different generations at one index, and
+  maximum 32-bit index/generation fields.
 
 Generation boundary tests use the actual 32-bit maximum. Index boundary tests
 use a private test helper to lower the limit without allocating billions of slots.
 Allocation failure injection is isolated in its own test executable.
 
-All three CTest suites have passed in Debug, Release, and the sanitizer build,
+All four CTest suites have passed in Debug, Release, and the sanitizer build,
 with no compiler warnings or sanitizer diagnostics in the verified runs.
 
 ## Repository Layout
 
 ```text
-include/ecs/     Public entity and manager headers
+include/ecs/     Public entity, manager, component, hash, and storage headers
 src/            Core library implementation
 examples/       Small client executable
-tests/          Lifecycle and allocation-failure tests
+tests/          Smoke, lifecycle, component, and allocation-failure tests
 CMakeLists.txt  Library, executable, and CTest target definitions
 ```
