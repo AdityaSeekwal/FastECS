@@ -51,24 +51,43 @@ The original handle remains valid so the caller can retry destruction.
 ## Component Storage
 
 Position and Velocity are data structs containing float x and y fields, both
-initialized to zero by default. ComponentStorage currently stores Position
-values in a `std::unordered_map<Entity, Position, EntityHash>`.
+initialized to zero by default. `ComponentStorage<T>` stores values of the
+chosen component type in a `std::unordered_map<Entity, T, EntityHash>`.
 
-The map owns each Position and identifies it by the full entity handle.
+Each storage owns its component values and identifies them by the full entity handle.
 EntityHash combines the generation and index into a 64-bit integer before
 hashing it; key equality checks both fields even when hashes collide.
 
 | API | Result |
 | --- | --- |
-| `void add(Entity, Position)` | Stores a value; duplicates throw `std::logic_error` without replacing it. |
-| `Position& get(Entity)` | Returns a reference to the stored value; missing components throw `std::out_of_range`. |
+| `void add(Entity, T)` | Stores a value; duplicates throw `std::logic_error` without replacing it. |
+| `T& emplace(Entity, Args&&...)` | Constructs a component from forwarded arguments and returns a reference; duplicates throw `std::logic_error`. |
+| `T& get(Entity)` | Returns a reference to the stored value; missing components throw `std::out_of_range`. |
 | `bool has(Entity) const` | Reports whether the exact handle has a component. |
 | `void remove(Entity)` | Erases the matching component; absence is a no-op. |
 
 This storage checks membership independently of entity liveness. Destroying
 an entity in EntityManager does not automatically remove its stored
-Position; callers currently coordinate these operations. A reference returned
+components; callers currently coordinate these operations. A reference returned
 by get must not be used after its component is removed or the storage is destroyed.
+
+For example, these are independent storages:
+
+```cpp
+ecs::ComponentStorage<ecs::Position> positions;
+ecs::ComponentStorage<ecs::Velocity> velocities;
+```
+
+The template definitions live in the header so callers can instantiate storage
+for their chosen component type. add takes its component by value and moves that
+local parameter into the map. Move-only components can be passed as rvalues.
+A rejected duplicate add may consume an incoming rvalue; it preserves the
+component already stored rather than restoring the caller's argument.
+
+emplace uses try_emplace to construct the component directly in the map. On a
+duplicate, it does not construct a new component or move from forwarded
+arguments. Argument expressions are still evaluated before the function call.
+If component construction throws, the new key remains absent.
 
 ## Example
 
@@ -147,6 +166,13 @@ ctest --test-dir build/sanitize --output-on-failure
   rejection, missing lookup, removal, repeated removal, and reinsertion.
 - Component keys with equal handles, different generations at one index, and
   maximum 32-bit index/generation fields.
+- Independent Position and Velocity storage, reference updates, duplicate
+  rejection, and removal without affecting the other component type.
+- Move-only resource ownership, cleanup after duplicate rejection, and exactly
+  one resource destruction on removal or storage destruction.
+- Emplacement with zero or multiple constructor arguments, reference updates,
+  preserved lvalue/rvalue categories, move-only arguments, duplicate insertion
+  without consuming an argument, and retry after a constructor exception.
 
 Generation boundary tests use the actual 32-bit maximum. Index boundary tests
 use a private test helper to lower the limit without allocating billions of slots.

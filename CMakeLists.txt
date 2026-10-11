@@ -8,7 +8,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 add_library(ecs STATIC
     src/hello.cpp
     src/entity_manager.cpp
-    src/component_storage.cpp
 )
 target_include_directories(ecs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(ecs PUBLIC cxx_std_20)
