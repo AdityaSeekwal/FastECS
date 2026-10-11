@@ -3,7 +3,7 @@
 FastECS is a C++20 project for exploring Entity Component System design and
 performance-oriented programming. Its current implementation provides a
 single-threaded entity manager with generational handles, slot recycling,
-map-backed Position storage, and automated tests.
+generic map-backed component storage, an entity registry, and automated tests.
 
 ## Entity Handles
 
@@ -89,29 +89,58 @@ duplicate, it does not construct a new component or move from forwarded
 arguments. Argument expressions are still evaluated before the function call.
 If component construction throws, the new key remains absent.
 
+## Registry
+
+Registry privately owns an EntityManager and Position/Velocity storages. Its
+public operations are create, destroy, and typed add/get/has/remove. Creation
+delegates to the manager. Destruction validates the full handle, removes both
+component types, then recycles or retires the entity through the manager.
+Destroying an invalid handle is a harmless no-op.
+
+add<T> supports Position and Velocity, selected at compile time. It checks the
+entity's current liveness before inserting at runtime. Dead, stale, or unknown
+handles throw std::invalid_argument; duplicate components throw std::logic_error.
+has<T> is a const membership check returning false for invalid handles or absent
+components. get<T> returns a reference to the stored component and throws
+std::out_of_range for invalid handles or absent components.
+remove<T> removes only the selected component and keeps the entity alive.
+Invalid handles, missing components, and repeated removal are harmless no-ops.
+The component can be added again to the same live entity.
+
+If manager destruction fails while recording a free index, it restores entity
+liveness but the registry's component cleanup remains completed. Registry
+destruction does not roll back removed components.
+
 ## Example
 
 ```cpp
-#include <ecs/entity_manager.hpp>
+#include <ecs/registry.hpp>
 #include <cassert>
 
 int main() {
-    ecs::EntityManager manager;
+    ecs::Registry registry;
 
-    const auto original = manager.create();
-    assert(manager.is_alive(original));
+    const auto original = registry.create();
+    registry.add<ecs::Position>(original, {10.0f, 20.0f});
+    registry.add<ecs::Velocity>(original, {2.0f, 3.0f});
+    registry.get<ecs::Position>(original).x += registry.get<ecs::Velocity>(original).x;
+    assert(registry.get<ecs::Position>(original).x == 12.0f);
 
-    manager.destroy(original);
-    assert(!manager.is_alive(original));
+    registry.remove<ecs::Velocity>(original);
+    assert(!registry.has<ecs::Velocity>(original));
+    assert(registry.has<ecs::Position>(original));
 
-    const auto replacement = manager.create();
+    registry.destroy(original);
+    assert(!registry.has<ecs::Position>(original));
+
+    const auto replacement = registry.create();
     assert(replacement.index == original.index);
     assert(replacement != original);
-    assert(manager.is_alive(replacement));
+    registry.add<ecs::Position>(replacement, {30.0f, 40.0f});
 
-    // The stale handle cannot destroy the replacement entity.
-    manager.destroy(original);
-    assert(manager.is_alive(replacement));
+    // A stale handle cannot remove the replacement's component.
+    registry.remove<ecs::Position>(original);
+    assert(registry.get<ecs::Position>(replacement).x == 30.0f);
 }
 ```
 
@@ -133,7 +162,7 @@ ctest --test-dir build/debug --output-on-failure
 ```
 
 The example prints `hello ECS`. CTest runs the smoke, entity lifecycle, component
-storage, and allocation rollback tests.
+storage, registry lifecycle, and allocation rollback tests.
 
 For an optimized build:
 
@@ -173,20 +202,30 @@ ctest --test-dir build/sanitize --output-on-failure
 - Emplacement with zero or multiple constructor arguments, reference updates,
   preserved lvalue/rvalue categories, move-only arguments, duplicate insertion
   without consuming an argument, and retry after a constructor exception.
+- Registry create/destroy, slot reuse, and harmless destruction of unknown,
+  fabricated-generation, repeated, and stale handles.
+- Registry insertion of Position and Velocity, duplicate rejection, invalid
+  handle rejection, and preservation of replacement components after stale destroy.
+- Registry lookup through const membership checks, get reference updates, missing
+  component errors, and duplicate value preservation. Forced destruction failure
+  verifies that components are erased while entity liveness is restored, followed
+  by a successful retry and reuse.
+- Registry removal, repeated removal, missing/invalid-handle no-ops, re-addition
+  to the same live entity, and preservation of other component types and entities.
 
 Generation boundary tests use the actual 32-bit maximum. Index boundary tests
 use a private test helper to lower the limit without allocating billions of slots.
 Allocation failure injection is isolated in its own test executable.
 
-All four CTest suites have passed in Debug, Release, and the sanitizer build,
+All five CTest suites have passed in Debug, Release, and the sanitizer build,
 with no compiler warnings or sanitizer diagnostics in the verified runs.
 
 ## Repository Layout
 
 ```text
-include/ecs/     Public entity, manager, component, hash, and storage headers
+include/ecs/     Public entity, manager, component, hash, storage, and registry headers
 src/            Core library implementation
 examples/       Small client executable
-tests/          Smoke, lifecycle, component, and allocation-failure tests
+tests/          Smoke, entity/registry lifecycle, component, and allocation-failure tests
 CMakeLists.txt  Library, executable, and CTest target definitions
 ```
