@@ -1,10 +1,34 @@
 #include <ecs/registry.hpp>
+#include <ecs/components.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <utility>
+
+namespace ecs {
+struct RegistryTestAccess {
+    static std::size_t storage_count(const Registry& registry) {
+        return registry.storages_.size();
+    }
+};
+} // namespace ecs
+
+namespace {
+struct Health { int value; };
+struct Unregistered { int value; };
+
+struct OwnedResource {
+    int value;
+    int& destructions;
+    OwnedResource(int initial, int& count) : value{initial}, destructions{count} {}
+    ~OwnedResource() { ++destructions; }
+};
+} // namespace
 
 int main() {
     int failures = 0;
@@ -188,6 +212,98 @@ int main() {
         check(registry.get<ecs::Position>(second).x == 30.0f &&
               registry.get<ecs::Position>(second).y == 40.0f,
               "Component removal and recycling must preserve other entities' values");
+
+        using Access = ecs::RegistryTestAccess;
+        ecs::Registry generic;
+        const ecs::Registry& const_generic = generic;
+        const auto a = generic.create();
+        const auto b = generic.create();
+        check(Access::storage_count(generic) == 0, "Entity creation must not register component storage");
+        check(!const_generic.has<Health>(a), "Unregistered Health must report absence");
+        generic.remove<Health>(a);
+        bool no_health_storage = false;
+        try {
+            (void)generic.get<Health>(a);
+        } catch (const std::out_of_range&) {
+            no_health_storage = true;
+        }
+        check(no_health_storage && Access::storage_count(generic) == 0,
+              "has/get/remove must not register missing storage");
+        bool invalid_add = false;
+        try {
+            generic.add<Unregistered>({a.index, a.generation + 1}, {10});
+        } catch (const std::invalid_argument&) {
+            invalid_add = true;
+        }
+        check(invalid_add && Access::storage_count(generic) == 0,
+              "Invalid add must validate the handle before creating storage");
+
+        generic.add<Health>(a, {100});
+        generic.add<Health>(b, {200});
+        check(Access::storage_count(generic) == 1 && generic.get<Health>(a).value == 100 &&
+              generic.get<Health>(b).value == 200, "One custom storage must be reused across entities");
+        generic.get<Health>(a).value = 90;
+        check_duplicate([&] { generic.add<Health>(a, {999}); });
+        check(generic.get<Health>(a).value == 90, "Duplicate custom add must preserve its value");
+
+        generic.remove<Health>(a);
+        generic.remove<Health>(a);
+        check(!const_generic.has<Health>(a) && generic.get<Health>(b).value == 200,
+              "Custom removal must preserve other entities");
+        bool no_health_component = false;
+        try {
+            (void)generic.get<Health>(a);
+        } catch (const std::out_of_range&) {
+            no_health_component = true;
+        }
+        check(no_health_component && Access::storage_count(generic) == 1,
+              "Missing component in registered storage must throw without changing registration");
+        generic.add<Health>(a, {80});
+        check(!const_generic.has<Unregistered>(a), "Another unregistered type must remain absent");
+        generic.remove<Unregistered>(a);
+        bool still_unregistered = false;
+        try {
+            (void)generic.get<Unregistered>(a);
+        } catch (const std::out_of_range&) {
+            still_unregistered = true;
+        }
+        check(still_unregistered && Access::storage_count(generic) == 1,
+              "Queries for another type must not create a second storage");
+
+        int resource_destructions = 0;
+        {
+            ecs::Registry resources;
+            const auto entity = resources.create();
+            resources.add<Health>(entity, {10});
+            resources.add<ecs::Position>(entity, {1.0f, 2.0f});
+            auto owner = std::make_unique<OwnedResource>(42, resource_destructions);
+            resources.add(entity, std::move(owner));
+            check(!owner && resources.get<std::unique_ptr<OwnedResource>>(entity)->value == 42,
+                  "Generic add must transfer move-only component ownership");
+            check(Access::storage_count(resources) == 3, "Three component types must own three storages");
+            resources.destroy(entity);
+            check(resource_destructions == 1 && !resources.has<Health>(entity) &&
+                  !resources.has<ecs::Position>(entity) &&
+                  !resources.has<std::unique_ptr<OwnedResource>>(entity),
+                  "Generic destroy must clean up all registered types and release owned resources");
+            resources.destroy(entity);
+            check(resource_destructions == 1, "Repeated destroy must not release a resource twice");
+            const auto reused_entity = resources.create();
+            check(reused_entity.index == entity.index && reused_entity.generation == entity.generation + 1,
+                  "Custom component cleanup must precede slot reuse");
+            resources.add<Health>(reused_entity, {20});
+            resources.add(reused_entity, std::make_unique<OwnedResource>(7, resource_destructions));
+            resources.remove<std::unique_ptr<OwnedResource>>(entity);
+            resources.destroy(entity);
+            check(resources.get<Health>(reused_entity).value == 20 &&
+                  resources.get<std::unique_ptr<OwnedResource>>(reused_entity)->value == 7 &&
+                  resource_destructions == 1, "Stale operations must preserve replacement resources");
+            const auto another_entity = resources.create();
+            resources.add(another_entity, std::make_unique<OwnedResource>(8, resource_destructions));
+            resources.remove<std::unique_ptr<OwnedResource>>(another_entity);
+            check(resource_destructions == 2, "Generic remove must release an owned resource exactly once");
+        }
+        check(resource_destructions == 3, "Registry destruction must release remaining generic storage resources");
     } catch (const std::exception& error) {
         std::cerr << "Unexpected registry exception: " << error.what() << '\n';
         return 1;

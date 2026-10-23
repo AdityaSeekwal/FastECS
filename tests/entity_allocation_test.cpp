@@ -1,5 +1,6 @@
 #include <ecs/entity_manager.hpp>
 #include <ecs/registry.hpp>
+#include <ecs/components.hpp>
 
 #include <cstddef>
 #include <cstdlib>
@@ -10,6 +11,8 @@
 
 namespace {
 bool fail_next_allocation = false;
+int allocations_before_failure = -1;
+struct RegistrationComponent { int value; };
 }
 
 // This replacement affects only this test executable, never the core library's
@@ -18,6 +21,13 @@ void* operator new(std::size_t size) {
     if (fail_next_allocation) {
         fail_next_allocation = false;
         throw std::bad_alloc{};
+    }
+    if (allocations_before_failure >= 0) {
+        if (allocations_before_failure == 0) {
+            allocations_before_failure = -1;
+            throw std::bad_alloc{};
+        }
+        --allocations_before_failure;
     }
     if (void* memory = std::malloc(size == 0 ? 1 : size)) {
         return memory;
@@ -145,6 +155,35 @@ int main() {
         fail_next_allocation = false;
         std::cerr << "Unexpected registry allocation-test exception: " << error.what() << '\n';
         return 1;
+    }
+    // Exercise several allocation points during first storage registration/add.
+    // A failed add may retain an empty valid storage, but retry must always work.
+    for (int failure_index = 0; failure_index < 3; ++failure_index) {
+        try {
+            ecs::Registry registry;
+            const auto entity = registry.create();
+            bool registration_failure = false;
+            allocations_before_failure = failure_index;
+            try {
+                registry.add<RegistrationComponent>(entity, {10});
+            } catch (const std::bad_alloc&) {
+                registration_failure = true;
+            }
+            allocations_before_failure = -1;
+            if (!registration_failure || registry.has<RegistrationComponent>(entity)) {
+                std::cerr << "Failed first add must propagate and leave the component absent\n";
+                return 1;
+            }
+            registry.add<RegistrationComponent>(entity, {20});
+            if (registry.get<RegistrationComponent>(entity).value != 20) {
+                std::cerr << "Registration retry must recover without a null or mismatched storage\n";
+                return 1;
+            }
+        } catch (const std::exception& error) {
+            allocations_before_failure = -1;
+            std::cerr << "Unexpected registration failure-test exception: " << error.what() << '\n';
+            return 1;
+        }
     }
     return 0;
 }

@@ -4,10 +4,11 @@
 #include <unordered_map>
 #include <stdexcept>
 #include <utility>
+#include <ecs/storage_interface.hpp>
 
 namespace ecs{
     template<typename T>
-    class ComponentStorage{
+    class ComponentStorage : public IStorage{
         private:
             std::unordered_map<Entity, T, EntityHash> components_;
         public:
@@ -23,7 +24,7 @@ namespace ecs{
             bool has(Entity entity) const{
                 return components_.contains(entity);
             }
-            void remove(Entity entity){
+            void remove(Entity entity) override{
                 components_.erase(entity);
             }
             template<typename... Args>

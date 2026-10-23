@@ -89,23 +89,39 @@ duplicate, it does not construct a new component or move from forwarded
 arguments. Argument expressions are still evaluated before the function call.
 If component construction throws, the new key remains absent.
 
+ComponentStorage<T> implements IStorage's virtual remove operation. Different
+typed storages can be accessed through this common interface for removal.
+Its virtual destructor supports owning a concrete storage through
+std::unique_ptr<IStorage>, including destruction of its stored components.
+
 ## Registry
 
-Registry privately owns an EntityManager and Position/Velocity storages. Its
-public operations are create, destroy, and typed add/get/has/remove. Creation
-delegates to the manager. Destruction validates the full handle, removes both
-component types, then recycles or retires the entity through the manager.
+Registry privately owns an EntityManager and a map from std::type_index to
+std::unique_ptr<IStorage>. Its public operations are create, destroy, and typed
+add/get/has/remove. Creation delegates to the manager. Destruction validates the
+full handle, removes its components from every registered storage, then recycles
+or retires the entity through the manager.
 Destroying an invalid handle is a harmless no-op.
 
-add<T> supports Position and Velocity, selected at compile time. It checks the
-entity's current liveness before inserting at runtime. Dead, stale, or unknown
-handles throw std::invalid_argument; duplicate components throw std::logic_error.
+add<T> supports user-defined value component types and registers an empty
+ComponentStorage<T> on the first valid add for that type. Later entities reuse
+the same storage. Component types must be unqualified and non-reference types;
+this keeps the type key and concrete storage specialization consistent.
+add checks the entity's current liveness before registration or insertion.
+Dead, stale, or unknown handles throw std::invalid_argument; duplicate components
+throw std::logic_error.
 has<T> is a const membership check returning false for invalid handles or absent
 components. get<T> returns a reference to the stored component and throws
-std::out_of_range for invalid handles or absent components.
+std::out_of_range for invalid handles, unregistered storage, or absent components.
 remove<T> removes only the selected component and keeps the entity alive.
 Invalid handles, missing components, and repeated removal are harmless no-ops.
 The component can be added again to the same live entity.
+has/get/remove never register missing storage. Each stored type key owns a
+non-null pointer to the matching ComponentStorage<T>; typed lookup borrows that
+object without transferring ownership. Empty registered storages are retained.
+
+If an allocation fails during registration or insertion, no component is added;
+retry is supported. A failed insertion may leave an empty, valid storage registered.
 
 If manager destruction fails while recording a free index, it restores entity
 liveness but the registry's component cleanup remains completed. Registry
@@ -115,7 +131,10 @@ destruction does not roll back removed components.
 
 ```cpp
 #include <ecs/registry.hpp>
+#include <ecs/components.hpp>
 #include <cassert>
+
+struct Health { int value; };
 
 int main() {
     ecs::Registry registry;
@@ -123,6 +142,8 @@ int main() {
     const auto original = registry.create();
     registry.add<ecs::Position>(original, {10.0f, 20.0f});
     registry.add<ecs::Velocity>(original, {2.0f, 3.0f});
+    registry.add<Health>(original, {100});
+    assert(registry.get<Health>(original).value == 100);
     registry.get<ecs::Position>(original).x += registry.get<ecs::Velocity>(original).x;
     assert(registry.get<ecs::Position>(original).x == 12.0f);
 
@@ -132,6 +153,7 @@ int main() {
 
     registry.destroy(original);
     assert(!registry.has<ecs::Position>(original));
+    assert(!registry.has<Health>(original));
 
     const auto replacement = registry.create();
     assert(replacement.index == original.index);
@@ -212,6 +234,14 @@ ctest --test-dir build/sanitize --output-on-failure
   by a successful retry and reuse.
 - Registry removal, repeated removal, missing/invalid-handle no-ops, re-addition
   to the same live entity, and preservation of other component types and entities.
+- Storage removal through IStorage references and owning base pointers, including
+  exactly-once resource cleanup when the concrete storage is destroyed.
+- Generic registry custom types, lazy registration, storage reuse, missing storage
+  versus missing components, move-only ownership, and cleanup across registered types.
+- Allocation failures during first registration/add, followed by successful retry.
+
+Storage-count checks use a private test helper, keeping diagnostic access out of
+the public registry API.
 
 Generation boundary tests use the actual 32-bit maximum. Index boundary tests
 use a private test helper to lower the limit without allocating billions of slots.

@@ -1,5 +1,6 @@
 #include <ecs/component_storage.hpp>
 #include <ecs/components.hpp>
+#include <ecs/storage_interface.hpp>
 
 #include <cstdint>
 #include <exception>
@@ -276,6 +277,37 @@ int main() {
         }
         check(duplicate_before_construction && checked_values.get(first).value == 10,
               "Duplicate emplace must not invoke the component constructor");
+
+        ecs::ComponentStorage<ecs::Position> interface_positions;
+        interface_positions.add(first, {10.0f, 20.0f});
+        interface_positions.add(other, {30.0f, 40.0f});
+        ecs::IStorage& position_interface = interface_positions;
+        position_interface.remove(first);
+        position_interface.remove(first);
+        check(!interface_positions.has(first) && interface_positions.get(other).x == 30.0f,
+              "Interface removal must dispatch to Position storage and preserve other entries");
+
+        ecs::ComponentStorage<ecs::Velocity> interface_velocities;
+        interface_velocities.add(first, {2.0f, 3.0f});
+        ecs::IStorage& velocity_interface = interface_velocities;
+        velocity_interface.remove(first);
+        check(!interface_velocities.has(first),
+              "The same interface must dispatch to Velocity storage");
+
+        int interface_destructions = 0;
+        {
+            auto concrete = std::make_unique<ecs::ComponentStorage<std::unique_ptr<TrackedResource>>>();
+            concrete->emplace(first, std::make_unique<TrackedResource>(42, interface_destructions));
+            concrete->emplace(other, std::make_unique<TrackedResource>(7, interface_destructions));
+            auto* view = concrete.get(); // Non-owning; the base owner below keeps it alive.
+            std::unique_ptr<ecs::IStorage> owner = std::move(concrete);
+            owner->remove(first);
+            owner->remove(first);
+            check(!view->has(first) && view->get(other)->value == 7 && interface_destructions == 1,
+                  "Removal through an owning base pointer must release one resource exactly once");
+        }
+        check(interface_destructions == 2,
+              "Base-pointer destruction must destroy the concrete storage and its remaining resource");
     } catch (const std::exception& error) {
         std::cerr << "Unexpected exception: " << error.what() << '\n';
         return 1;

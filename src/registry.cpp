@@ -9,8 +9,9 @@ namespace ecs{
         if(!entities_.is_alive(entity)){
             return;
         }
-        positions_.remove(entity);
-        velocities_.remove(entity);
+        for(auto& entry : storages_){
+            entry.second->remove(entity);
+        }
         entities_.destroy(entity);
     }
 }
