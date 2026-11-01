@@ -3,6 +3,7 @@
 
 #include "sparse_set_test_access.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <initializer_list>
@@ -55,6 +56,42 @@ struct CheckedValue {
         if (initial_value < 0) {
             throw std::runtime_error("Negative test component value");
         }
+    }
+};
+
+struct MoveCounts {
+    std::size_t constructions{};
+    std::size_t assignments{};
+    std::size_t self_assignments{};
+};
+
+struct MoveCountedValue {
+    int value;
+    MoveCounts* counts;
+
+    MoveCountedValue(int initial_value, MoveCounts& counter) noexcept
+        : value{initial_value}, counts{&counter} {}
+
+    MoveCountedValue(const MoveCountedValue&) = delete;
+    MoveCountedValue& operator=(const MoveCountedValue&) = delete;
+
+    MoveCountedValue(MoveCountedValue&& other) noexcept
+        : value{other.value}, counts{other.counts} {
+        ++counts->constructions;
+        other.value = -1;
+    }
+
+    MoveCountedValue& operator=(MoveCountedValue&& other) noexcept {
+        ++counts->assignments;
+        if (this == &other) {
+            ++counts->self_assignments;
+            value = -1;
+            return *this;
+        }
+        value = other.value;
+        counts = other.counts;
+        other.value = -1;
+        return *this;
     }
 };
 
@@ -281,7 +318,7 @@ int main() {
 
             const auto removed = removal_entities[removed_position];
             removable.remove(removed);
-            check(ecs::SparseSetTestAccess::invariants_hold(removable), "Removal must repair shifted mappings");
+            check(ecs::SparseSetTestAccess::invariants_hold(removable), "Removal must preserve both mapping directions");
             check(!removable.has(removed), "Removed component must become absent");
             bool removed_missing = false;
             try {
@@ -340,7 +377,7 @@ int main() {
             resources.remove({0, 1});
             check(removed_destructions == 1 && resources.get({7, 1})->value == 1 &&
                   resources.get({20, 1})->value == 3 && ecs::SparseSetTestAccess::invariants_hold(resources),
-                  "Middle removal must release one resource and preserve shifted ownership");
+                  "Middle removal must release one resource and preserve surviving ownership");
             resources.remove({0, 1});
             resources.remove({20, 2});
             check(removed_destructions == 1, "Missing and stale removal must not destroy another resource");
@@ -373,6 +410,48 @@ int main() {
         }
         check(base_destructions == 2,
               "Destruction through IStorage ownership must destroy the sparse set and surviving resource");
+
+        const auto entity_at = [](std::size_t i) {
+            return ecs::Entity{static_cast<std::uint32_t>(i * 3 + 7),
+                               static_cast<std::uint32_t>(i % 5 + 1)};
+        };
+        for (const std::size_t count : {1U, 4U, 128U}) {
+            const std::size_t positions[] = {0, count / 2, count - 1};
+            for (const auto removed_position : positions) {
+                MoveCounts moves;
+                ecs::SparseSet<MoveCountedValue> bounded;
+                for (std::size_t i = 0; i < count; ++i) {
+                    bounded.emplace(entity_at(i), static_cast<int>(i), moves);
+                }
+
+                // Exclude all moves made while growing the input vectors.
+                moves = {};
+                bounded.remove(entity_at(removed_position));
+                const std::size_t expected_assignments = removed_position == count - 1 ? 0 : 1;
+                check(moves.assignments == expected_assignments && moves.constructions == 0 &&
+                      moves.self_assignments == 0,
+                      "Removal must use at most one move assignment and avoid self-move at every storage size");
+                check(ecs::SparseSetTestAccess::invariants_hold(bounded) &&
+                      !bounded.has(entity_at(removed_position)),
+                      "Bounded removal must clear the old handle and preserve mappings");
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (i != removed_position) {
+                        check(bounded.get(entity_at(i)).value == static_cast<int>(i),
+                              "Swap-and-pop must preserve every remaining full handle and value");
+                    }
+                }
+
+                if (removed_position != count - 1) {
+                    // Remove the entity just relocated from the former last slot.
+                    moves = {};
+                    bounded.remove(entity_at(count - 1));
+                    check(!bounded.has(entity_at(count - 1)) &&
+                          ecs::SparseSetTestAccess::invariants_hold(bounded) &&
+                          moves.assignments <= 1 && moves.constructions == 0 && moves.self_assignments == 0,
+                          "A relocated entity must be removable through its updated mapping with bounded work");
+                }
+            }
+        }
     } catch (const std::exception& error) {
         std::cerr << "Sparse storage test failed: " << error.what() << '\n';
         return 1;

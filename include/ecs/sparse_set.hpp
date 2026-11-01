@@ -73,19 +73,23 @@ namespace ecs{
                 sparse_[index] = dense_position;
                 return dense_components_.back();
             }
-            void remove(Entity entity) override{
-                if(!has(entity)){
+            void remove(Entity entity) override {
+                if (!has(entity)) {
                     return;
                 }
-                const auto dense_position = sparse_[entity.index];
-                dense_entities_.erase(dense_entities_.begin() + dense_position);
-                dense_components_.erase(dense_components_.begin() + dense_position);
-                sparse_[entity.index] = invalid_dense_index;
 
-                // Erase shifts later entries left, so repair their dense positions.
-                for(std::size_t i = dense_position; i < dense_entities_.size(); ++i){
-                    sparse_[dense_entities_[i].index] = i;
+                const auto dense_position = sparse_[entity.index];
+                const auto last_position = dense_entities_.size() - 1;
+                if (dense_position != last_position) {
+                    const auto moved_entity = dense_entities_.back();
+                    dense_components_[dense_position] = std::move(dense_components_.back());
+                    dense_entities_[dense_position] = moved_entity;
+                    sparse_[moved_entity.index] = dense_position;
                 }
+
+                dense_components_.pop_back();
+                dense_entities_.pop_back();
+                sparse_[entity.index] = invalid_dense_index;
             }
     };
 }
