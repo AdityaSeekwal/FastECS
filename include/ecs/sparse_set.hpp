@@ -91,5 +91,8 @@ namespace ecs{
                 dense_entities_.pop_back();
                 sparse_[entity.index] = invalid_dense_index;
             }
+            const std::vector<Entity>& entities() const{
+                return dense_entities_;
+            }
     };
 }

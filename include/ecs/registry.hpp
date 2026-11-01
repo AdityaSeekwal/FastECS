@@ -109,5 +109,22 @@ namespace ecs{
                 }
                 storage->remove(entity);
             }
+            // Callbacks may edit values; defer entity/component structural changes
+            // until iteration has finished.
+            template<typename First, typename... Rest, typename Func>
+            void each(Func&& callback){
+                auto* storage = find_storage<First>();
+                if(storage == nullptr){
+                    return;
+                }
+
+                for(const auto entity : storage->entities()){
+                    const bool matches = (has<Rest>(entity) && ...);
+                    if(matches){
+                        First& component = storage->get(entity);
+                        callback(component, get<Rest>(entity)...);
+                    }
+                }
+            }
     };
 }
