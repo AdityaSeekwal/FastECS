@@ -16,6 +16,9 @@ target_compile_features(ecs PUBLIC cxx_std_20)
 add_executable(hello_ecs examples/hello_ecs.cpp)
 target_link_libraries(hello_ecs PRIVATE ecs)
 
+add_executable(layout_benchmark benchmarks/layout_benchmark.cpp)
+target_link_libraries(layout_benchmark PRIVATE ecs)
+
 # CTest supplies BUILD_TESTING (ON by default) and enables test registration.
 include(CTest)
 if(BUILD_TESTING)
@@ -43,7 +46,7 @@ endif()
 
 # Apply warnings to our own targets, without imposing them on future clients.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    foreach(target IN ITEMS ecs hello_ecs ecs_tests ecs_entity_tests ecs_component_tests ecs_registry_tests ecs_allocation_tests)
+    foreach(target IN ITEMS ecs hello_ecs layout_benchmark ecs_tests ecs_entity_tests ecs_component_tests ecs_registry_tests ecs_allocation_tests)
         if(TARGET ${target})
             target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
         endif()

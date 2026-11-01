@@ -183,8 +183,9 @@ cmake --build build/debug
 ctest --test-dir build/debug --output-on-failure
 ```
 
-The example prints `hello ECS`. CTest runs the smoke, entity lifecycle, component
-storage, registry lifecycle, and allocation rollback tests.
+The example demonstrates component removal, entity destruction, index reuse,
+and protection against stale handles. CTest runs the smoke, entity lifecycle,
+component storage, registry lifecycle, and allocation rollback tests.
 
 For an optimized build:
 
@@ -203,6 +204,51 @@ cmake -S . -B build/sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 cmake --build build/sanitize
 ctest --test-dir build/sanitize --output-on-failure
 ```
+
+## Layout Benchmark
+
+The standalone `layout_benchmark` executable compares two vector layouts for
+movement. AoS stores a Position, Velocity, and Color together in each record;
+SoA stores each component type in a separate vector. Both apply
+`position += velocity * dt` to x and y; colors remain unchanged.
+
+```sh
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release --target layout_benchmark
+./build/release/layout_benchmark
+```
+
+Each input size uses ten samples and alternates which layout is timed first.
+Every sample starts with freshly initialized matching data and one warm-up pass
+per layout. The timed batch performs 100 million object updates: 100,000 passes
+for 1K records, 10,000 for 10K, and 1,000 for 100K. Allocation, initialization,
+warm-up, destruction, validation, checksums, statistics, and printing are outside
+the timed regions. The code uses `std::chrono::steady_clock`, compares every
+resulting position, prints checksums, and reports minimum, median, and maximum
+batch times. Sorting for summaries preserves the original sample order.
+
+Example measurements from November 1, 2026, on an Apple M2 with 8 CPU cores and
+8 GB RAM, macOS 27.2 (26B123), Apple Clang 21.0.0 (clang-2100.3.34.2), ARM64,
+C++20, Release `-O3 -DNDEBUG`, without sanitizers or third-party benchmark
+dependencies:
+
+| Records | Layout | Minimum (ms) | Median (ms) | Maximum (ms) |
+| ---: | --- | ---: | ---: | ---: |
+| 1,000 | AoS | 49.724 | 50.268 | 77.706 |
+| 1,000 | SoA | 11.315 | 11.610 | 12.601 |
+| 10,000 | AoS | 66.845 | 67.076 | 67.449 |
+| 10,000 | SoA | 21.110 | 21.169 | 21.351 |
+| 100,000 | AoS | 67.167 | 67.294 | 67.848 |
+| 100,000 | SoA | 20.930 | 21.107 | 21.535 |
+
+SoA had lower median batch times for this movement workload in this run.
+Separate arrays keep unused colors outside the component ranges visited by
+movement. These timings alone do not identify how much cache behavior,
+vectorization, or other compiler optimizations contributed to the difference.
+AoS and SoA both store 32 bytes of component values per object on this build;
+movement uses only the 16 bytes of Position and Velocity. The useful layout
+depends on which fields an operation accesses. Minimum and maximum describe the
+observed sample range, rather than a confidence interval.
 
 ## Test Coverage
 
@@ -256,6 +302,7 @@ with no compiler warnings or sanitizer diagnostics in the verified runs.
 include/ecs/     Public entity, manager, component, hash, storage, and registry headers
 src/            Core library implementation
 examples/       Small client executable
+benchmarks/     AoS/SoA movement experiment and timing summaries
 tests/          Smoke, entity/registry lifecycle, component, and allocation-failure tests
 CMakeLists.txt  Library, executable, and CTest target definitions
 ```
