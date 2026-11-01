@@ -34,6 +34,10 @@ if(BUILD_TESTING)
     target_link_libraries(ecs_component_tests PRIVATE ecs)
     add_test(NAME component_storage COMMAND ecs_component_tests)
 
+    add_executable(ecs_sparse_tests tests/sparse_set_test.cpp)
+    target_link_libraries(ecs_sparse_tests PRIVATE ecs)
+    add_test(NAME sparse_set_lookup COMMAND ecs_sparse_tests)
+
     add_executable(ecs_registry_tests tests/registry_test.cpp)
     target_link_libraries(ecs_registry_tests PRIVATE ecs)
     add_test(NAME registry_lifecycle COMMAND ecs_registry_tests)
@@ -46,7 +50,11 @@ endif()
 
 # Apply warnings to our own targets, without imposing them on future clients.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    foreach(target IN ITEMS ecs hello_ecs layout_benchmark ecs_tests ecs_entity_tests ecs_component_tests ecs_registry_tests ecs_allocation_tests)
+    foreach(target IN ITEMS
+        ecs hello_ecs layout_benchmark
+        ecs_tests ecs_entity_tests ecs_component_tests ecs_sparse_tests
+        ecs_registry_tests ecs_allocation_tests
+    )
         if(TARGET ${target})
             target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
         endif()

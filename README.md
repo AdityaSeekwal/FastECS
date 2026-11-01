@@ -3,7 +3,8 @@
 FastECS is a C++20 project for exploring Entity Component System design and
 performance-oriented programming. Its current implementation provides a
 single-threaded entity manager with generational handles, slot recycling,
-generic map-backed component storage, an entity registry, and automated tests.
+generic sparse-set component storage, an entity registry, a retained map-backed
+storage baseline, and automated tests.
 
 ## Entity Handles
 
@@ -48,7 +49,7 @@ The original handle remains valid so the caller can retry destruction.
 | `bool is_alive(Entity) const` | Returns false for unknown, dead, or stale handles. |
 | `void destroy(Entity)` | Invalidates a live handle and makes its slot reusable, or retires it at generation exhaustion. |
 
-## Component Storage
+## Map-backed Component Storage
 
 Position and Velocity are data structs containing float x and y fields, both
 initialized to zero by default. `ComponentStorage<T>` stores values of the
@@ -94,6 +95,38 @@ typed storages can be accessed through this common interface for removal.
 Its virtual destructor supports owning a concrete storage through
 std::unique_ptr<IStorage>, including destruction of its stored components.
 
+## Sparse Component Storage
+
+`SparseSet<T>` provides `add`, `emplace`, `has`, mutable `get`, and `remove` using packed
+entity/component vectors and a sparse vector mapping entity indices to dense
+positions. Membership compares the full stored handle, including its generation.
+`emplace` constructs from forwarded arguments and returns the stored value by
+reference; `add` delegates to that insertion path with its moved input value.
+Sparse storage implements `IStorage`, supporting virtual removal and destruction
+through an owning base pointer.
+Occupied-index emplacement rejects before construction and leaves forwarded
+arguments unconsumed, although argument expressions are evaluated before the call.
+One component can occupy each entity index; adding another component at that
+index throws `std::logic_error`, even if its generation differs. The registry
+uses sparse storage; `ComponentStorage<T>` remains the map-backed comparison
+baseline with its own tests.
+
+Components must have nothrow move construction and move assignment, enforced
+with compile-time checks. Insertion grows sparse storage with absent sentinels,
+appends the handle and constructs the component, then stores their sparse mapping. If
+component allocation or construction fails, the handle append is undone and the exception is
+propagated. An allocation failure leaves the new component absent and supports
+retry; expanded sparse storage may remain as empty slots. Occupied-index
+rejection preserves the component already stored.
+
+Sparse memory usage follows the highest inserted index, while dense storage
+follows component count. Removal preserves dense order by erasing both dense
+entries, marking the removed sparse entry absent, and repairing the mappings for
+shifted elements. It costs O(n); missing and stale handles are no-ops. Components
+can be re-added to the same handle or a replacement generation after removal.
+Vector growth and removal can invalidate component references; reacquire them
+after structural changes.
+
 ## Registry
 
 Registry privately owns an EntityManager and a map from std::type_index to
@@ -104,9 +137,10 @@ or retires the entity through the manager.
 Destroying an invalid handle is a harmless no-op.
 
 add<T> supports user-defined value component types and registers an empty
-ComponentStorage<T> on the first valid add for that type. Later entities reuse
-the same storage. Component types must be unqualified and non-reference types;
-this keeps the type key and concrete storage specialization consistent.
+SparseSet<T> on the first valid add for that type. Later entities reuse the same
+storage. Component types must be unqualified, non-reference types with nothrow
+move construction and move assignment. The type key always identifies the
+matching concrete SparseSet<T>.
 add checks the entity's current liveness before registration or insertion.
 Dead, stale, or unknown handles throw std::invalid_argument; duplicate components
 throw std::logic_error.
@@ -117,8 +151,10 @@ remove<T> removes only the selected component and keeps the entity alive.
 Invalid handles, missing components, and repeated removal are harmless no-ops.
 The component can be added again to the same live entity.
 has/get/remove never register missing storage. Each stored type key owns a
-non-null pointer to the matching ComponentStorage<T>; typed lookup borrows that
+non-null pointer to the matching SparseSet<T>; typed lookup borrows that
 object without transferring ownership. Empty registered storages are retained.
+Component additions and removals can invalidate references returned by get;
+reacquire references after structural changes, including entity destruction.
 
 If an allocation fails during registration or insertion, no component is added;
 retry is supported. A failed insertion may leave an empty, valid storage registered.
@@ -185,7 +221,7 @@ ctest --test-dir build/debug --output-on-failure
 
 The example demonstrates component removal, entity destruction, index reuse,
 and protection against stale handles. CTest runs the smoke, entity lifecycle,
-component storage, registry lifecycle, and allocation rollback tests.
+component storage, sparse-set lookup, registry lifecycle, and allocation rollback tests.
 
 For an optimized build:
 
@@ -280,20 +316,38 @@ observed sample range, rather than a confidence interval.
   by a successful retry and reuse.
 - Registry removal, repeated removal, missing/invalid-handle no-ops, re-addition
   to the same live entity, and preservation of other component types and entities.
-- Storage removal through IStorage references and owning base pointers, including
+- Map and sparse storage removal through IStorage references and owning base pointers, including
   exactly-once resource cleanup when the concrete storage is destroyed.
 - Generic registry custom types, lazy registration, storage reuse, missing storage
   versus missing components, move-only ownership, and cleanup across registered types.
 - Allocation failures during first registration/add, followed by successful retry.
+- Registry lifecycle/error checks with the sparse backend, plus successive
+  injected allocation failures through type registration and sparse insertion.
+- Empty sparse-set membership and missing get throwing `std::out_of_range`,
+  including maximum-index queries and unchanged absence after failed lookup.
+- Sparse insertion, sentinel holes, lower-index insertion, repeated growth,
+  mutable references, duplicate and generation-conflict rejection, non-default
+  values, move-only ownership, and exactly-once resource cleanup.
+- Injected sparse/dense allocation failures, mapping and dense-length invariants,
+  preservation of existing components, retry, and failed maximum-index growth
+  intercepted before allocating large memory.
+- Sparse emplacement with field arguments or no arguments, returned-reference
+  identity, lvalue/rvalue forwarding, unconsumed duplicate inputs, constructor
+  failure with retry, and move-only resource ownership.
+- Sparse removal of first, middle, last, and only entries; missing/stale/repeated
+  removal; re-addition and generation reuse; repaired mappings and surviving
+  values; exactly-once resource release; and allocation-free removal of Position.
 
 Storage-count checks use a private test helper, keeping diagnostic access out of
 the public registry API.
+Sparse-storage tests use private test access to check both mapping directions
+and equal dense-vector lengths after successful and failed insertions.
 
 Generation boundary tests use the actual 32-bit maximum. Index boundary tests
 use a private test helper to lower the limit without allocating billions of slots.
 Allocation failure injection is isolated in its own test executable.
 
-All five CTest suites have passed in Debug, Release, and the sanitizer build,
+All six CTest suites have passed in Debug, Release, and the sanitizer build,
 with no compiler warnings or sanitizer diagnostics in the verified runs.
 
 ## Repository Layout

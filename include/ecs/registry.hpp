@@ -1,7 +1,7 @@
 #pragma once
 #include <ecs/entity.hpp>
 #include <ecs/entity_manager.hpp>
-#include <ecs/component_storage.hpp>
+#include <ecs/sparse_set.hpp>
 #include <ecs/storage_interface.hpp>
 #include <memory>
 #include <typeindex>
@@ -17,7 +17,7 @@ namespace ecs{
             std::unordered_map<std::type_index, std::unique_ptr<IStorage>> storages_;
             friend struct RegistryTestAccess;
             template<typename T>
-            const ComponentStorage<T>* find_storage() const{
+            const SparseSet<T>* find_storage() const{
                 // typeid ignores top-level cv/ref; keep one concrete storage type per key.
                 static_assert(
                     std::is_same_v<T, std::remove_cvref_t<T>>,
@@ -29,10 +29,10 @@ namespace ecs{
                     return nullptr;
                 }
 
-                return static_cast<const ComponentStorage<T>*>(it->second.get());
+                return static_cast<const SparseSet<T>*>(it->second.get());
             }
             template<typename T>
-            ComponentStorage<T>* find_storage(){
+            SparseSet<T>* find_storage(){
                 static_assert(
                     std::is_same_v<T, std::remove_cvref_t<T>>,
                     "Use an unqualified, non-reference component type");
@@ -41,10 +41,10 @@ namespace ecs{
                 if(it == storages_.end()){
                     return nullptr;
                 }
-                return static_cast<ComponentStorage<T>*>(it->second.get());
+                return static_cast<SparseSet<T>*>(it->second.get());
             }
             template<typename T>
-            ComponentStorage<T>& ensure_storage(){
+            SparseSet<T>& ensure_storage(){
                 static_assert(
                     std::is_same_v<T, std::remove_cvref_t<T>>,
                     "Use an unqualified, non reference component type");
@@ -52,10 +52,10 @@ namespace ecs{
                 if(existing != nullptr){
                     return *existing;
                 }
-                auto candidate = std::make_unique<ComponentStorage<T>>();
+                auto candidate = std::make_unique<SparseSet<T>>();
                 auto key = std::type_index{typeid(T)};
                 auto result = storages_.emplace(key, std::move(candidate));
-                return *static_cast<ComponentStorage<T>*>(result.first->second.get());
+                return *static_cast<SparseSet<T>*>(result.first->second.get());
             }
         public:
             Entity create();
