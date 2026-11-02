@@ -9,6 +9,7 @@ add_library(ecs STATIC
     src/hello.cpp
     src/entity_manager.cpp
     src/registry.cpp
+    src/systems.cpp
 )
 target_include_directories(ecs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_compile_features(ecs PUBLIC cxx_std_20)
@@ -46,6 +47,10 @@ if(BUILD_TESTING)
     target_link_libraries(ecs_query_tests PRIVATE ecs)
     add_test(NAME component_queries COMMAND ecs_query_tests)
 
+    add_executable(ecs_system_tests tests/systems_test.cpp)
+    target_link_libraries(ecs_system_tests PRIVATE ecs)
+    add_test(NAME system_updates COMMAND ecs_system_tests)
+
     # Keep allocation failure injection isolated from the other test programs.
     add_executable(ecs_allocation_tests tests/entity_allocation_test.cpp)
     target_link_libraries(ecs_allocation_tests PRIVATE ecs)
@@ -57,7 +62,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     foreach(target IN ITEMS
         ecs hello_ecs layout_benchmark
         ecs_tests ecs_entity_tests ecs_component_tests ecs_sparse_tests
-        ecs_registry_tests ecs_query_tests ecs_allocation_tests
+        ecs_registry_tests ecs_query_tests ecs_system_tests ecs_allocation_tests
     )
         if(TARGET ${target})
             target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)

@@ -9,4 +9,7 @@ namespace ecs{
         float x{};
         float y{};
     };
+    struct Lifetime{
+        float remaining{};
+    };
 }

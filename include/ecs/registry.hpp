@@ -126,5 +126,21 @@ namespace ecs{
                     }
                 }
             }
+            // Same mutation rules as each; the full entity handle precedes components.
+            template<typename First, typename... Rest, typename Func>
+            void each_entity(Func&& callback){
+                auto* storage = find_storage<First>();
+                if(storage == nullptr){
+                    return;
+                }
+
+                for(const auto entity : storage->entities()){
+                    const bool matches = (has<Rest>(entity) && ...);
+                    if(matches){
+                        First& component = storage->get(entity);
+                        callback(entity, component, get<Rest>(entity)...);
+                    }
+                }
+            }
     };
 }

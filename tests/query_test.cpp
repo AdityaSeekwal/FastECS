@@ -6,6 +6,7 @@
 #include <exception>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -34,7 +35,6 @@ void increment_y(ecs::Position& position) {
 struct CallbackFailure {};
 
 struct RemovalCandidate {
-    ecs::Entity owner;
     bool remove;
 };
 
@@ -164,13 +164,13 @@ int main() {
         const std::array<ecs::Entity, 3> candidates{
             deferred.create(), deferred.create(), deferred.create()
         };
-        deferred.add<RemovalCandidate>(candidates[0], {candidates[0], true});
-        deferred.add<RemovalCandidate>(candidates[1], {candidates[1], false});
-        deferred.add<RemovalCandidate>(candidates[2], {candidates[2], true});
+        deferred.add<RemovalCandidate>(candidates[0], {true});
+        deferred.add<RemovalCandidate>(candidates[1], {false});
+        deferred.add<RemovalCandidate>(candidates[2], {true});
         std::vector<ecs::Entity> pending;
-        deferred.each<RemovalCandidate>([&](RemovalCandidate& candidate) {
+        deferred.each_entity<RemovalCandidate>([&](ecs::Entity entity, RemovalCandidate& candidate) {
             if (candidate.remove) {
-                pending.push_back(candidate.owner);
+                pending.push_back(entity);
             }
         });
         check(pending.size() == 2, "Query must collect structural changes for after iteration");
@@ -178,9 +178,9 @@ int main() {
             deferred.destroy(entity);
         }
         int remaining = 0;
-        deferred.each<RemovalCandidate>([&](RemovalCandidate& candidate) {
+        deferred.each_entity<RemovalCandidate>([&](ecs::Entity entity, RemovalCandidate&) {
             ++remaining;
-            check(candidate.owner == candidates[1], "Deferred destruction must preserve the unselected entity");
+            check(entity == candidates[1], "Deferred destruction must preserve the unselected entity");
         });
         check(remaining == 1 && !deferred.has<RemovalCandidate>(candidates[0]) &&
               !deferred.has<RemovalCandidate>(candidates[2]),
@@ -315,6 +315,113 @@ int main() {
         check(move_only_values.get<ecs::Position>(owner).x == 9.0f &&
               *move_only_values.get<std::unique_ptr<int>>(owner) == 9,
               "Additional component arguments must preserve references to move-only values");
+
+        ecs::Registry identified;
+        const std::array<ecs::Entity, 3> identified_entities{
+            identified.create(), identified.create(), identified.create()
+        };
+        for (std::size_t i = 0; i < identified_entities.size(); ++i) {
+            identified.add<ecs::Position>(identified_entities[i], {static_cast<float>(i), 10.0f});
+        }
+        identified.add<ecs::Velocity>(identified_entities[0], {2.0f, 3.0f});
+        identified.add<ecs::Velocity>(identified_entities[1], {4.0f, 5.0f});
+        identified.add<Mass>(identified_entities[0], {6.0f});
+
+        std::array<int, 3> entity_visits{};
+        identified.each_entity<ecs::Position>([&](ecs::Entity entity, ecs::Position& position) {
+            const auto id = static_cast<std::size_t>(position.x);
+            check(id < identified_entities.size() && entity == identified_entities[id],
+                  "Entity-aware queries must supply the full matching handle");
+            check(&position == &identified.get<ecs::Position>(entity),
+                  "Entity-aware queries must supply the actual stored component reference");
+            ++entity_visits[id];
+            position.y += 1.0f;
+            entity.index = std::numeric_limits<std::uint32_t>::max();
+            entity.generation = 0;
+        });
+        check(entity_visits == std::array<int, 3>{1, 1, 1},
+              "Entity-aware queries must visit every single-type match exactly once");
+        for (const auto entity : identified_entities) {
+            check(identified.has<ecs::Position>(entity) && identified.get<ecs::Position>(entity).y == 11.0f,
+                  "Modifying a callback's handle copy must not change stored identity; component edits persist");
+        }
+
+        std::array<int, 3> entity_pair_visits{};
+        identified.each_entity<ecs::Velocity, ecs::Position>(
+            [&](ecs::Entity entity, ecs::Velocity& velocity, ecs::Position& position) {
+                const auto id = static_cast<std::size_t>(position.x);
+                check(id < identified_entities.size() && entity == identified_entities[id] &&
+                      &velocity == &identified.get<ecs::Velocity>(entity) &&
+                      &position == &identified.get<ecs::Position>(entity),
+                      "Entity-aware pair queries must preserve handle association and requested component order");
+                ++entity_pair_visits[id];
+            });
+        check(entity_pair_visits == std::array<int, 3>{1, 1, 0},
+              "Entity-aware pair queries must select only the component intersection");
+        int entity_triples = 0;
+        identified.each_entity<Mass, ecs::Position, ecs::Velocity>(
+            [&](ecs::Entity entity, Mass& mass, ecs::Position& position, ecs::Velocity& velocity) {
+                ++entity_triples;
+                check(entity == identified_entities[0] && &mass == &identified.get<Mass>(entity) &&
+                      &position == &identified.get<ecs::Position>(entity) &&
+                      &velocity == &identified.get<ecs::Velocity>(entity),
+                      "Entity-aware triples must pass handle first, then references in template order");
+                mass.value += 1.0f;
+            });
+        check(entity_triples == 1 && identified.get<Mass>(identified_entities[0]).value == 7.0f,
+              "Entity-aware triple updates must persist on the matching entity");
+
+        const auto identified_storage_count = Access::storage_count(identified);
+        int missing_entity_calls = 0;
+        identified.each_entity<Unregistered>([&](ecs::Entity, Unregistered&) { ++missing_entity_calls; });
+        identified.each_entity<ecs::Position, Unregistered>(
+            [&](ecs::Entity, ecs::Position&, Unregistered&) { ++missing_entity_calls; });
+        check(missing_entity_calls == 0 && Access::storage_count(identified) == identified_storage_count,
+              "Entity-aware missing-storage queries must not invoke callbacks or register storage");
+
+        identified.remove<ecs::Position>(identified_entities[1]);
+        identified.destroy(identified_entities[0]);
+        const auto identified_replacement = identified.create();
+        check(identified_replacement.index == identified_entities[0].index &&
+              identified_replacement.generation != identified_entities[0].generation,
+              "Entity-aware query fixture must recycle a generational slot");
+        identified.add<ecs::Position>(identified_replacement, {99.0f, 100.0f});
+        int current_entity_calls = 0;
+        bool replacement_seen = false;
+        bool survivor_seen = false;
+        identified.each_entity<ecs::Position>([&](ecs::Entity entity, ecs::Position& position) {
+            ++current_entity_calls;
+            if (entity == identified_replacement) {
+                replacement_seen = true;
+                check(position.x == 99.0f, "Replacement handle must accompany its own component");
+            } else {
+                check(entity == identified_entities[2] && position.x == 2.0f,
+                      "Only the surviving old handle may remain in the query");
+                survivor_seen = true;
+            }
+        });
+        check(current_entity_calls == 2 && replacement_seen && survivor_seen,
+              "Entity-aware queries must report current full handles after removals and recycling");
+
+        int move_only_entity_calls = 0;
+        auto entity_callback = [owned = std::make_unique<int>(0), &move_only_entity_calls]
+                               (ecs::Entity, ecs::Position&) mutable {
+            ++*owned;
+            ++move_only_entity_calls;
+        };
+        identified.each_entity<ecs::Position>(entity_callback);
+        identified.each_entity<ecs::Position>(std::move(entity_callback));
+        check(move_only_entity_calls == 4,
+              "Entity-aware queries must accept named and rvalue move-only callbacks without copying");
+        move_only_values.each_entity<ecs::Position, std::unique_ptr<int>>(
+            [&](ecs::Entity entity, ecs::Position& position, std::unique_ptr<int>& value) {
+                check(entity == owner && &value == &move_only_values.get<std::unique_ptr<int>>(owner),
+                      "Entity-aware queries must preserve move-only component references");
+                position.y += 1.0f;
+                ++*value;
+            });
+        check(*move_only_values.get<std::unique_ptr<int>>(owner) == 10,
+              "Entity-aware updates to move-only values must persist");
     } catch (const std::exception& error) {
         std::cerr << "Component query test failed: " << error.what() << '\n';
         return 1;

@@ -3,8 +3,9 @@
 FastECS is a C++20 project for exploring Entity Component System design and
 performance-oriented programming. Its current implementation provides a
 single-threaded entity manager with generational handles, slot recycling,
-generic sparse-set component storage, an entity registry, a retained map-backed
-storage baseline, and automated tests.
+generic sparse-set component storage, an entity registry with component queries,
+a retained map-backed storage baseline, movement/gravity/boundary/lifetime
+systems, and automated tests.
 
 ## Entity Handles
 
@@ -120,18 +121,22 @@ retry; expanded sparse storage may remain as empty slots. Occupied-index
 rejection preserves the component already stored.
 
 Sparse memory usage follows the highest inserted index, while dense storage
-follows component count. Removal preserves dense order by erasing both dense
-entries, marking the removed sparse entry absent, and repairing the mappings for
-shifted elements. It costs O(n); missing and stale handles are no-ops. Components
-can be re-added to the same handle or a replacement generation after removal.
-Vector growth and removal can invalidate component references; reacquire them
-after structural changes.
+follows component count. Removal uses swap-and-pop: move the last component and
+its full handle into the hole, repair that handle's sparse mapping, pop both
+dense tails, and mark the removed sparse entry absent. Last/only removal skips
+the move. Dense order is unspecified. Missing and stale handles are no-ops, and
+components can be re-added after removal.
+
+Removal uses O(1) container operations; the component's own move-assignment and
+resource-destruction costs still depend on its type. Vector growth can invalidate
+all component references, while removal invalidates references to removed and
+relocated components. Reacquire references after structural changes.
 
 ## Registry
 
 Registry privately owns an EntityManager and a map from std::type_index to
 std::unique_ptr<IStorage>. Its public operations are create, destroy, and typed
-add/get/has/remove. Creation delegates to the manager. Destruction validates the
+add/get/has/remove/each. Creation delegates to the manager. Destruction validates the
 full handle, removes its components from every registered storage, then recycles
 or retires the entity through the manager.
 Destroying an invalid handle is a harmless no-op.
@@ -162,6 +167,109 @@ retry is supported. A failed insertion may leave an empty, valid storage registe
 If manager destruction fails while recording a free index, it restores entity
 liveness but the registry's component cleanup remains completed. Registry
 destruction does not roll back removed components.
+
+## Component Queries
+
+`registry.each<First, Rest...>(callback)` invokes the callback once for every
+entity holding all requested component types. It passes stored component
+references in template-argument order; entity visitation order is unspecified.
+One, two, three, or more component types use the same implementation. The first
+type's storage supplies candidate handles, and membership checks for the other
+types filter that list. Missing, empty, or disjoint storage produces no matches;
+querying never registers missing storage.
+
+```cpp
+registry.each<ecs::Position>([](ecs::Position& position) {
+    position.x += 1.0f;
+});
+
+registry.each<ecs::Position, ecs::Velocity>(
+    [](ecs::Position& position, ecs::Velocity& velocity) {
+        position.x += velocity.x;
+        position.y += velocity.y;
+    }
+);
+```
+
+`registry.each_entity<First, Rest...>(callback)` selects the same matches, but
+passes the full entity handle before the component references:
+
+```cpp
+std::vector<ecs::Entity> pending;
+registry.each_entity<ecs::Position>(
+    [&pending](ecs::Entity entity, const ecs::Position& position) {
+        if (position.y < 0.0f) {
+            pending.push_back(entity);
+        }
+    }
+);
+for (const auto entity : pending) {
+    registry.destroy(entity);
+}
+```
+
+The handle includes both index and generation. A callback that accepts it by
+value receives a copy it can save for later operations.
+
+The callback can modify component fields. It must not create/destroy entities
+or add/remove components during iteration, because structural changes can
+invalidate the traversal and component references. Collect handles or commands
+in an external container and apply them after `each()` or `each_entity()` returns. Callbacks are invoked
+without requiring copies and can be named or inline lambdas, function pointers,
+or move-only function objects. Exceptions from a callback propagate to its caller.
+
+## Systems
+
+`MovementSystem::update(Registry&, float dt)` queries Position + Velocity and
+applies `position += velocity * dt` on both axes. The timestep is in seconds;
+Velocity is read through a const reference and remains unchanged. Entities
+missing either component are skipped, and a zero timestep leaves positions
+unchanged for finite inputs.
+
+```cpp
+#include <ecs/systems.hpp>
+
+ecs::MovementSystem movement;
+ecs::GravitySystem gravity{-9.81f};
+ecs::BoundarySystem boundary{-100.0f, 100.0f, -100.0f, 100.0f};
+ecs::LifetimeSystem lifetime;
+const float dt = 1.0f / 60.0f;
+movement.update(registry, dt);
+gravity.update(registry, dt);
+boundary.update(registry);
+lifetime.update(registry, dt);
+```
+
+`GravitySystem` stores a caller-supplied vertical acceleration in units per
+second squared. Its update queries Velocity only and applies
+`velocity.y += acceleration_y * dt`, leaving horizontal velocity and Position
+unchanged. The constructor is explicit, so a number is not implicitly converted
+into a gravity system. The acceleration sign determines its coordinate direction.
+
+`BoundarySystem(min_x, max_x, min_y, max_y)` requires finite bounds and positive
+extents, throwing `std::invalid_argument` for invalid configuration. Its
+`update(Registry&)` queries Position + Velocity, clamps an outside coordinate
+to the crossed edge, and sets that velocity component's sign to point inward
+while preserving its magnitude. Each axis is processed independently, including
+at corners. Interior and exact-edge values stay unchanged; repeated correction
+does not flip the velocity again. Overshoot is clamped to the edge, and the next
+movement update uses the corrected velocity. No timestep is needed for correction.
+
+`Lifetime` stores remaining time in seconds in a single float, defaulting to zero.
+`LifetimeSystem::update(Registry&, float dt)` subtracts the timestep from each
+Lifetime and collects full handles whose remaining time is nonpositive. It
+destroys those entities after the query finishes, removing all their components
+before recycling their slots. Entities without Lifetime are unaffected. A zero
+timestep preserves positive lifetimes but still expires already nonpositive
+ones. The temporary deletion vector belongs to one update; it is not retained
+across calls or registries. It may allocate when expirations are collected.
+
+The caller owns and invokes system objects and chooses their execution order.
+The registry owns entities and components. Using a fixed timestep makes the
+sequence of updates reproducible. System implementations are compiled into the
+core `ecs` library and require no graphics dependencies.
+Order affects discrete-step results: movement before gravity uses the old
+velocity, while gravity before movement uses the updated velocity.
 
 ## Example
 
@@ -221,7 +329,8 @@ ctest --test-dir build/debug --output-on-failure
 
 The example demonstrates component removal, entity destruction, index reuse,
 and protection against stale handles. CTest runs the smoke, entity lifecycle,
-component storage, sparse-set lookup, registry lifecycle, and allocation rollback tests.
+component storage, sparse-set lookup, registry lifecycle, component queries, system updates,
+and allocation rollback tests.
 
 For an optimized build:
 
@@ -337,6 +446,37 @@ observed sample range, rather than a confidence interval.
 - Sparse removal of first, middle, last, and only entries; missing/stale/repeated
   removal; re-addition and generation reuse; repaired mappings and surviving
   values; exactly-once resource release; and allocation-free removal of Position.
+- Bounded removal move counts at 1, 4, and 128 components: one component move
+  assignment for non-last removal, none for last/only removal, no self-moves,
+  and successful subsequent removal of the relocated entity.
+- Component queries: missing/empty storage without registration,
+  exact-once visitation, stored-reference identity, persisted updates, removals
+  and recycled generations, move-only values/callbacks, function pointers,
+  generic lambdas, exception propagation, and destruction deferred until after
+  iteration.
+- Two- and three-type membership intersections, disjoint and partial matches,
+  reversed callback argument order, updates to every referenced component,
+  missing additional storage, removed/recycled handles, and move-only components
+  passed as additional query arguments.
+- Entity-aware queries: full-handle association, component argument order and
+  reference identity, handle-copy independence, current generations after reuse,
+  missing storage without registration, and deferred destruction using collected
+  handles.
+- Movement updates scaled by elapsed time on both axes, unchanged velocities,
+  positive/negative motion, missing-component and empty cases, zero timestep,
+  split constant-velocity updates, and sixty fixed steps with float tolerance.
+- Configurable positive/negative/zero gravity, zero timestep, Velocity-only
+  membership, unchanged positions and horizontal velocity, fixed-step gravity,
+  explicit construction, and different movement/gravity execution orders.
+- Boundary configuration accepts finite positive-area rectangles and rejects
+  reversed, zero-sized, infinite, or NaN bounds.
+- Boundary correction at all edges/corners, inward/outward/zero velocities,
+  interior/exact-edge positions, large overshoot, repeated updates, missing
+  components, and continued movement using the corrected velocity.
+- Lifetime countdowns, simultaneous exact/overshot expirations, cleanup of all
+  attached components, Lifetime-only entities, unaffected nonmatches, zero-time
+  behavior, repeated updates, generational slot reuse, and system reuse across
+  registries.
 
 Storage-count checks use a private test helper, keeping diagnostic access out of
 the public registry API.
@@ -347,7 +487,7 @@ Generation boundary tests use the actual 32-bit maximum. Index boundary tests
 use a private test helper to lower the limit without allocating billions of slots.
 Allocation failure injection is isolated in its own test executable.
 
-All six CTest suites have passed in Debug, Release, and the sanitizer build,
+All eight CTest suites have passed in Debug, Release, and the sanitizer build,
 with no compiler warnings or sanitizer diagnostics in the verified runs.
 
 ## Repository Layout
@@ -357,6 +497,6 @@ include/ecs/     Public entity, manager, component, hash, storage, and registry 
 src/            Core library implementation
 examples/       Small client executable
 benchmarks/     AoS/SoA movement experiment and timing summaries
-tests/          Smoke, entity/registry lifecycle, component, and allocation-failure tests
+tests/          Smoke, lifecycle, component, query, system, and allocation-failure tests
 CMakeLists.txt  Library, executable, and CTest target definitions
 ```
