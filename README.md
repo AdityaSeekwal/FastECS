@@ -332,6 +332,32 @@ and protection against stale handles. CTest runs the smoke, entity lifecycle,
 component storage, sparse-set lookup, registry lifecycle, component queries, system updates,
 and allocation rollback tests.
 
+The `particles` executable creates 10,000 entities with Position, Velocity,
+Color, and Lifetime. Even-index particles live for two seconds; odd-index ones
+live for one second. It runs four fixed 0.25-second updates in movement, gravity,
+lifetime order, printing the remaining Lifetime count after each step:
+`10000`, `10000`, `10000`, `5000`. The last update expires the one-second group.
+It then prints `Survivors: 5000` and `Position checksum: 25630000`. The checksum
+is the sum of surviving x and y coordinates accumulated in a double. Each
+survivor must also have y=27, velocity=(100, 2), and one second remaining.
+Counts, checksum, and those values are checked against independent expectations;
+a mismatch prints an error and exits with a nonzero status, including in Release.
+The executable is registered with CTest as `particle_simulation`.
+
+For this fixture, surviving initial indices are 0, 2, ..., 9998. Each final
+position is (i+100, 27), so the expected checksum is
+`24995000 + 5000 * (100 + 27) = 25630000`. The quarter-second steps and chosen
+values are exactly representable here; other timesteps may require float
+tolerances. The checksum is a regression signal, not a unique encoding of every
+particle's state.
+
+Build and run it with:
+
+```sh
+cmake --build build/debug --target particles
+./build/debug/particles
+```
+
 For an optimized build:
 
 ```sh
@@ -487,7 +513,7 @@ Generation boundary tests use the actual 32-bit maximum. Index boundary tests
 use a private test helper to lower the limit without allocating billions of slots.
 Allocation failure injection is isolated in its own test executable.
 
-All eight CTest suites have passed in Debug, Release, and the sanitizer build,
+All nine CTest checks have passed in Debug, Release, and the sanitizer build,
 with no compiler warnings or sanitizer diagnostics in the verified runs.
 
 ## Repository Layout
@@ -495,7 +521,7 @@ with no compiler warnings or sanitizer diagnostics in the verified runs.
 ```text
 include/ecs/     Public entity, manager, component, hash, storage, and registry headers
 src/            Core library implementation
-examples/       Small client executable
+examples/       Entity lifecycle and particle setup executables
 benchmarks/     AoS/SoA movement experiment and timing summaries
 tests/          Smoke, lifecycle, component, query, system, and allocation-failure tests
 CMakeLists.txt  Library, executable, and CTest target definitions

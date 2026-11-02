@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 
 namespace ecs{
     struct Position{
@@ -11,5 +12,8 @@ namespace ecs{
     };
     struct Lifetime{
         float remaining{};
+    };
+    struct Color{
+        std::uint8_t r{}, g{}, b{};
     };
 }

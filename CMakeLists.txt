@@ -17,12 +17,17 @@ target_compile_features(ecs PUBLIC cxx_std_20)
 add_executable(hello_ecs examples/hello_ecs.cpp)
 target_link_libraries(hello_ecs PRIVATE ecs)
 
+add_executable(particles examples/particles.cpp)
+target_link_libraries(particles PRIVATE ecs)
+
 add_executable(layout_benchmark benchmarks/layout_benchmark.cpp)
 target_link_libraries(layout_benchmark PRIVATE ecs)
 
 # CTest supplies BUILD_TESTING (ON by default) and enables test registration.
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME particle_simulation COMMAND particles)
+
     add_executable(ecs_tests tests/hello_test.cpp)
     target_link_libraries(ecs_tests PRIVATE ecs)
     add_test(NAME ecs_smoke COMMAND ecs_tests)
@@ -60,7 +65,7 @@ endif()
 # Apply warnings to our own targets, without imposing them on future clients.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     foreach(target IN ITEMS
-        ecs hello_ecs layout_benchmark
+        ecs hello_ecs particles layout_benchmark
         ecs_tests ecs_entity_tests ecs_component_tests ecs_sparse_tests
         ecs_registry_tests ecs_query_tests ecs_system_tests ecs_allocation_tests
     )
