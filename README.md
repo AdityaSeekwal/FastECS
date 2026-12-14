@@ -313,7 +313,8 @@ int main() {
 ## Build and Test
 
 Requires a C++20 compiler and CMake 3.20 or newer. These commands use Ninja.
-There are no third-party C++ dependencies.
+The core, tests, benchmarks, and headless simulation have no third-party
+dependencies. The optional demo downloads and builds SDL3 separately.
 
 Verified toolchain: Apple Clang 21.0.0, CMake 4.3.2, Ninja 1.13.2, and Git 2.54.0
 on ARM64 macOS.
@@ -375,6 +376,90 @@ cmake -S . -B build/sanitize -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 cmake --build build/sanitize
 ctest --test-dir build/sanitize --output-on-failure
 ```
+
+## Optional SDL Demo
+
+Enable the separate demo build with:
+
+```sh
+cmake -S . -B build/demo -G Ninja -DCMAKE_BUILD_TYPE=Debug -DFASTECS_BUILD_DEMO=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build/demo --target particles_demo -j 4
+./build/demo/particles_demo
+```
+
+`FASTECS_BUILD_DEMO` defaults to OFF. Enabling it downloads SDL 3.4.18 from its
+[official release](https://github.com/libsdl-org/SDL/releases/tag/release-3.4.18)
+using CMake FetchContent, verifies the archive's SHA-256 hash, and builds a static
+SDL library. Only `particles_demo` links to SDL; the `ecs` library remains
+independent. The initial download requires network access. Downloaded sources
+and compiled dependencies stay inside the chosen build directory.
+
+The `particles_demo` target exists only when the option is ON. Use `build/demo`
+for this executable; the default `build/debug` configuration builds the headless
+programs and tests. The demo target links both `ecs` and `SDL3::SDL3`, which
+provides SDL's include directories as well as its library.
+
+Currently `particles_demo` opens a 1000x700 window titled FastECS and draws a
+cloud of 10,000 colorful points on a black background. Initial positions are
+randomly sampled inside x=20..979 and y=20..679, with a fresh seed on each launch
+and scene reset. The demo-local initialization helper also accepts an explicit
+seed for reproducible checks. Initial velocity is (60,30) window units per second. Each frame
+processes events, advances movement and boundary correction in fixed 1/60-second
+steps with optional gravity and lifetime expiry, clears the background, queries ECS Position + Color to draw matching
+entities, and presents the completed image once after the query. Each entity
+supplies its own Position and Color. The base particles use a position-based RGB
+gradient, from blue at the top-left toward yellow at the bottom-right; bursts
+use an eight-color palette.
+
+Elapsed time comes from SDL_GetTicksNS and accumulates in seconds. A rendered
+frame can contain zero, one, or several simulation steps; fractional time carries
+over to the next frame. Elapsed time is capped at 0.25 seconds per rendered frame
+to limit catch-up work after a pause; time beyond that cap is deliberately
+skipped. Boundary correction keeps coordinates inside x=0..999 and y=0..699 and
+points velocity inward at an exceeded edge. Gravity starts enabled with downward
+acceleration 40 units per second squared. The cloud moves and bounces.
+
+| Control | Behavior |
+|---|---|
+| Left click | Emit a 24-particle burst with eight colors, radial velocities, upward bias, and 4–5-second simulated lifetimes |
+| Right click | Remove all particles within 20 units of the pointer, including the radius |
+| Up Arrow | Add 24 particles at the last mouse position, or the center before pointer movement; hold to repeat |
+| Down Arrow | Remove up to 100 particles from anywhere, including base particles; hold to repeat |
+| Left Arrow | Clear every particle, including the initial cloud |
+| Right Arrow | Generate a fresh random scene with 10,000 colorful particles |
+| P | Pause/resume movement, gravity, and lifetime countdowns; input and drawing remain active |
+| G | Toggle gravity |
+| Space | Same scene reset as Right Arrow, keeping pause/gravity settings |
+| Escape / close button | Exit |
+
+Input changes happen before simulation/render queries. Deletion and reset collect
+full entity handles during traversal and destroy them afterward, preserving
+generational identity. Reset and pause/resume discard accumulated time so paused
+time is not replayed on resumption. Held-key repeat events repeat Up/Down batch
+actions, while toggles, clear, and reset act once per press. Mouse position is
+tracked from motion/click events and clamped to the window bounds for spawning.
+
+Look at the top of the FastECS window to check FPS. After the initial
+"FPS: warming up" title, it updates twice per second with FPS first, followed by
+the current drawable-particle count, average ECS milliseconds per rendered frame,
+and pause/gravity state. FPS is completed frames divided by measured elapsed
+seconds and includes update, drawing, and the 16 ms idle pause. It is separate
+from the simulation's fixed 60-steps-per-second timestep.
+ECS/frame includes the fixed-step update loop (possibly zero or several ticks)
+and excludes input processing, rendering, and the 16 ms idle pause. Paused frames
+contribute zero ECS time. These live values describe the demo workload; the
+separate benchmarks provide controlled comparisons.
+
+Window and renderer ownership uses unique_ptr with SDL deleters; scope exit
+destroys renderer, then window, and finally shuts down SDL. Errors report a
+message and return a nonzero status, including failures during spawning or reset.
+The loop's 16 ms pause is separate from the fixed simulation timestep.
+
+For VS Code's C/C++ extension, set `compileCommands` in
+`.vscode/c_cpp_properties.json` to an array containing
+`${workspaceFolder}/build/demo/compile_commands.json`. This shares CMake's
+per-file compiler options and SDL include paths with IntelliSense. If stale
+header errors remain, run `Developer: Reload Window` from the Command Palette.
 
 ## Layout Benchmark
 

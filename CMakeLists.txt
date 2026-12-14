@@ -20,8 +20,53 @@ target_link_libraries(hello_ecs PRIVATE ecs)
 add_executable(particles examples/particles.cpp)
 target_link_libraries(particles PRIVATE ecs)
 
+option(FASTECS_BUILD_DEMO "Build the SDL3 particle demo" OFF)
+if(FASTECS_BUILD_DEMO)
+    include(FetchContent)
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+
+    # Build just the pinned SDL library, privately used by the demo.
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(SDL3
+        URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
+        URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+        DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_downloads"
+    )
+    FetchContent_MakeAvailable(SDL3)
+
+    add_executable(particles_demo examples/particles_demo.cpp)
+    target_link_libraries(particles_demo PRIVATE ecs SDL3::SDL3)
+endif()
+include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+# Build just the pinned SDL library, privately used by the demo.
+set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+set(SDL_STATIC ON CACHE BOOL "" FORCE)
+set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(SDL3
+    URL https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
+    URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
+    DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_downloads"
+)
+FetchContent_MakeAvailable(SDL3)
+add_executable(particles_demo examples/particles_demo.cpp)
+target_link_libraries(particles_demo PRIVATE ecs SDL3::SDL3)
 add_executable(layout_benchmark benchmarks/layout_benchmark.cpp)
 target_link_libraries(layout_benchmark PRIVATE ecs)
+
+add_executable(ecs_benchmark benchmarks/ecs_benchmark.cpp)
+target_link_libraries(ecs_benchmark PRIVATE ecs)
 
 # CTest supplies BUILD_TESTING (ON by default) and enables test registration.
 include(CTest)
@@ -65,7 +110,7 @@ endif()
 # Apply warnings to our own targets, without imposing them on future clients.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     foreach(target IN ITEMS
-        ecs hello_ecs particles layout_benchmark
+        ecs hello_ecs particles particles_demo layout_benchmark ecs_benchmark
         ecs_tests ecs_entity_tests ecs_component_tests ecs_sparse_tests
         ecs_registry_tests ecs_query_tests ecs_system_tests ecs_allocation_tests
     )
