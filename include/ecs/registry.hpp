@@ -113,34 +113,64 @@ namespace ecs{
             // until iteration has finished.
             template<typename First, typename... Rest, typename Func>
             void each(Func&& callback){
-                auto* storage = find_storage<First>();
-                if(storage == nullptr){
-                    return;
-                }
+                each_impl<false, First, Rest...>(callback);
+                // auto* storage = find_storage<First>();
+                // if(storage == nullptr){
+                    //     return;
+                    // }
 
-                for(const auto entity : storage->entities()){
-                    const bool matches = (has<Rest>(entity) && ...);
-                    if(matches){
-                        First& component = storage->get(entity);
-                        callback(component, get<Rest>(entity)...);
-                    }
-                }
+                // for(const auto entity : storage->entities()){
+                //     const bool matches = (has<Rest>(entity) && ...);
+                //     if(matches){
+                //         First& component = storage->get(entity);
+                //         callback(component, get<Rest>(entity)...);
+                //     }
+                // }
             }
             // Same mutation rules as each; the full entity handle precedes components.
             template<typename First, typename... Rest, typename Func>
             void each_entity(Func&& callback){
-                auto* storage = find_storage<First>();
-                if(storage == nullptr){
+                each_impl<true, First, Rest...>(callback);
+                // auto* storage = find_storage<First>();
+                // if(storage == nullptr){
+                //     return;
+                // }
+
+                // for(const auto entity : storage->entities()){
+                //     const bool matches = (has<Rest>(entity) && ...);
+                //     if(matches){
+                //         First& component = storage->get(entity);
+                //         callback(entity, component, get<Rest>(entity)...);
+                //     }
+                // }
+            }
+        private:
+            template<bool WithEntity, typename First, typename... Rest, typename Func>
+            void each_impl(Func& callback){
+                auto* first = find_storage<First>();
+                if(first == nullptr){
                     return;
                 }
 
-                for(const auto entity : storage->entities()){
-                    const bool matches = (has<Rest>(entity) && ...);
-                    if(matches){
-                        First& component = storage->get(entity);
-                        callback(entity, component, get<Rest>(entity)...);
+                auto run = [&](auto*... others){
+                    if(((others == nullptr) || ...)){
+                        return;
                     }
-                }
+                    const auto& entities = first->entities();
+                    auto& components = first->components();
+                    for(std::size_t i = 0; i < entities.size(); ++i){
+                        const Entity entity = entities[i];
+                        if((others->has(entity) && ...)){
+                            if constexpr(WithEntity){
+                                callback(entity, components[i], others->get_unchecked(entity)...);
+                            }
+                            else{
+                                callback(components[i], others->get_unchecked(entity)...);
+                            }
+                        }
+                    }
+                };
+                run(find_storage<Rest>()...);
             }
     };
 }

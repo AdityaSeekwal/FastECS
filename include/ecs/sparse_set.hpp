@@ -94,5 +94,12 @@ namespace ecs{
             const std::vector<Entity>& entities() const{
                 return dense_entities_;
             }
+            std::vector<T>& components() noexcept{
+                return dense_components_;
+            };
+            // Precondition has(entity)
+            T& get_unchecked(Entity entity) noexcept{
+                return dense_components_[sparse_[entity.index]];
+            };
     };
 }

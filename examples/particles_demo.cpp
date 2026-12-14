@@ -50,12 +50,14 @@ void spawn_initial_particles(ecs::Registry& reg, std::uint32_t seed = std::rando
     }
 }
 
-void spawn_burst(ecs::Registry& reg, float x, float y) {
+constexpr int burst_size = 50000;
+
+void spawn_burst(ecs::Registry& reg, float x, float y, int burst_size) {
     constexpr ecs::Color palette[] = {
         {255, 120, 40}, {255, 210, 80}, {120, 240, 80}, {80, 230, 210},
         {100, 200, 255}, {120, 100, 255}, {220, 100, 255}, {255, 80, 140}
     };
-    constexpr int burst_size = 500;
+
     for (int i = 0; i < burst_size; ++i) {
         const float angle = 2.0f * std::numbers::pi_v<float> * i / burst_size;
         const float speed = 120.0f + 40.0f * (i % 4);
@@ -115,6 +117,8 @@ void reset_scene(ecs::Registry& reg) {
 } // namespace
 
 int main(int, char*[]) {
+    constexpr int width = 1000;
+    constexpr int height = 700;
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         std::cerr << "SDL initialization failed: " << SDL_GetError() << '\n';
         SDL_Quit();
@@ -125,9 +129,10 @@ int main(int, char*[]) {
     try {
         using WindowOwner = std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)>;
         using RendererOwner = std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)>;
+        using TextureOwner = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
         WindowOwner window{SDL_CreateWindow(
-            "FastECS | FPS: warming up | Arrows Up:+24 Down:-100 Left:clear Right:reset",
-            1000, 700, 0), SDL_DestroyWindow};
+            "FastECS | FPS: warming up | Arrows Up:Increase Down:Decrease Left:clear Right:reset",
+            width, height, 0), SDL_DestroyWindow};
         if (!window) {
             throw std::runtime_error(std::string{"Window creation failed: "} + SDL_GetError());
         }
@@ -136,6 +141,16 @@ int main(int, char*[]) {
             throw std::runtime_error(std::string{"Renderer creation failed: "} + SDL_GetError());
         }
         SDL_Renderer* renderer = renderer_owner.get();
+        
+        const bool vsync_enabled = SDL_SetRenderVSync(renderer, 1);
+
+        TextureOwner frame_texture{SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, width, height), SDL_DestroyTexture};
+
+        if(!frame_texture || !SDL_SetTextureScaleMode(frame_texture.get(), SDL_SCALEMODE_NEAREST)){
+            throw std::runtime_error(std::string("Texture creation failed: ") + SDL_GetError());
+        }
+
+        std::vector<std::uint32_t> pixels(static_cast<std::size_t>(width)*(height));
 
         ecs::Registry reg;
         spawn_initial_particles(reg);
@@ -172,9 +187,9 @@ int main(int, char*[]) {
                     }
                     // Add/remove batches may repeat while held; toggles do not.
                     if (event.key.key == SDLK_UP) {
-                        spawn_burst(reg, mouse_x, mouse_y);
+                        spawn_burst(reg, mouse_x, mouse_y, burst_size);
                     } else if (event.key.key == SDLK_DOWN) {
-                        remove_batch(reg, 100);
+                        remove_batch(reg, burst_size);
                     } else if (!event.key.repeat) {
                         if (event.key.key == SDLK_P) {
                             paused = !paused;
@@ -196,7 +211,7 @@ int main(int, char*[]) {
                     mouse_x = std::clamp(event.button.x, 0.0f, 999.0f);
                     mouse_y = std::clamp(event.button.y, 0.0f, 699.0f);
                     if (event.button.button == SDL_BUTTON_LEFT) {
-                        spawn_burst(reg, mouse_x, mouse_y);
+                        spawn_burst(reg, mouse_x, mouse_y, burst_size);
                     } else if (event.button.button == SDL_BUTTON_RIGHT) {
                         remove_near(reg, mouse_x, mouse_y);
                     }
@@ -229,24 +244,25 @@ int main(int, char*[]) {
                                  performance_frequency;
             }
 
-            bool frame_drawn = SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) &&
-                               SDL_RenderClear(renderer);
             std::size_t particle_count = 0;
-            if (frame_drawn) {
-                reg.each<ecs::Position, ecs::Color>(
-                    [renderer, &frame_drawn, &particle_count](const ecs::Position& position,
-                                                           const ecs::Color& color) {
-                        ++particle_count;
-                        if (!frame_drawn) {
-                            return;
-                        }
-                        frame_drawn = SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, 255) &&
-                                      SDL_RenderPoint(renderer, position.x, position.y);
-                    });
-            }
-            if (frame_drawn) {
-                frame_drawn = SDL_RenderPresent(renderer);
-            }
+            std::fill(pixels.begin(), pixels.end(), 0u);
+
+            reg.each<ecs::Position, ecs::Color>(
+                [&pixels, &particle_count](const ecs::Position& position, const ecs::Color& color){
+                    ++particle_count;
+
+                    if(!(position.x >= 0.0f && position.x < width && position.y >=0.0f && position.y < height)){
+                        return;
+                    }
+
+                    const auto x = static_cast<std::size_t>(position.x);
+                    const auto y = static_cast<std::size_t>(position.y);
+                    pixels[y * width + x] = (std::uint32_t{color.r} << 16) | (std::uint32_t{color.g} << 8) | (std::uint32_t{color.b});
+
+                });
+                
+            const bool frame_drawn = SDL_UpdateTexture(frame_texture.get(), nullptr, pixels.data(), width*static_cast<int>(sizeof(std::uint32_t))) &&
+                SDL_RenderTexture(renderer, frame_texture.get(), nullptr, nullptr) && SDL_RenderPresent(renderer);
             if (!frame_drawn) {
                 throw std::runtime_error(std::string{"Drawing failed: "} + SDL_GetError());
             }
@@ -262,7 +278,7 @@ int main(int, char*[]) {
                       << total_update_seconds * 1000.0 / title_frames << " ms | "
                       << (paused ? "Paused" : "Running") << " | Gravity "
                       << (gravity_enabled ? "on" : "off")
-                      << " | Arrows Up:+24 Down:-100 Left:clear Right:reset";
+                      << " | Arrows Up:Inc Down:Dec Left:clear Right:reset";
                 if (!SDL_SetWindowTitle(window.get(), title.str().c_str())) {
                     throw std::runtime_error(std::string{"Title update failed: "} + SDL_GetError());
                 }
@@ -270,7 +286,9 @@ int main(int, char*[]) {
                 title_seconds = 0.0;
                 total_update_seconds = 0.0;
             }
-            SDL_Delay(16);
+            if(!vsync_enabled){
+                SDL_Delay(16);
+            }
         }
         return 0;
     } catch (const std::exception& error) {
